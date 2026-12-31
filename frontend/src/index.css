@@ -1,0 +1,88 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+
+  /* Core Palette — Clean Market Daylight (Bản Nhật · 100% Light Theme Only) */
+  --bg-canvas: #F8F9FA;
+  --bg-surface: #FFFFFF;
+  --bg-muted: #F3F5F6;
+  --border-subtle: #E2E6EA;
+  --border-strong: #CBD2D9;
+
+  --text-primary: #1F2933;
+  --text-secondary: #52606D;
+  --text-muted: #7B8794;
+
+  --brand-primary: #059669;
+  --brand-primary-hover: #047857;
+  --brand-primary-soft: #ECFDF5;
+  --brand-accent: #B45309;
+  --brand-accent-soft: #FFFDF8;
+
+  /* Semantic Status Colors */
+  --status-danger: #B91C1C;
+  --status-danger-bg: #FEF2F2;
+  --status-warning: #B45309;
+  --status-warning-bg: #FFFBEB;
+  --status-info: #1D4ED8;
+  --status-info-bg: #EFF6FF;
+  --status-success: #047857;
+  --status-success-bg: #ECFDF5;
+  --status-neutral: #52606D;
+  --status-neutral-bg: #F3F5F6;
+
+  /* Typography */
+  --font-display: 'Be Vietnam Pro', system-ui, sans-serif;
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+  /* Radius & Elevation (tối giản Nhật Bản: gọn, sắc nét, không đổ bóng thừa) */
+  --radius-control: 4px;
+  --radius-panel: 6px;
+  --radius-badge: 3px;
+  --shadow-popover: 0 6px 20px rgba(31, 41, 51, 0.06);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  button {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-price {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
