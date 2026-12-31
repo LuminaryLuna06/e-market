@@ -1,0 +1,64 @@
+// =============================================================================
+// eMarket — Isolated Backup Metadata Database Schema (eMarketBackupDB — 3 tables)
+// Provider: Microsoft SQL Server 2022
+// Reference: docs/CODEBASE_PLAN.md §2.1B
+// Strictly separated from eMarketDB so backup/restore logs survive DB restores.
+// =============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../node_modules/@prisma/backup-client"
+}
+
+datasource db {
+  provider = "sqlserver"
+  url      = env("BACKUP_DATABASE_URL")
+}
+
+model BackupConfig {
+  configId        Int      @id @default(1) @map("config_id")
+  scheduledTime   String   @default("02:00") @map("scheduled_time") @db.VarChar(10)
+  backupDirectory String   @default("/var/opt/mssql/backups") @map("backup_directory") @db.NVarChar(500)
+  fileFormat      String   @default(".bak") @map("file_format") @db.VarChar(10) // .bak | .zip
+  retentionDays   Int      @default(30) @map("retention_days")
+  isEnabled       Boolean  @default(true) @map("is_enabled")
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.DateTime2
+  updatedBy       String?  @map("updated_by") @db.VarChar(100)
+
+  @@map("backup_configs")
+}
+
+model BackupFile {
+  backupId   BigInt   @id @default(autoincrement()) @map("backup_id")
+  fileName   String   @unique @map("file_name") @db.NVarChar(255)
+  filePath   String   @map("file_path") @db.NVarChar(500)
+  fileFormat String   @default(".bak") @map("file_format") @db.VarChar(10) // .bak | .zip
+  fileSize   BigInt   @map("file_size")
+  checksum   String   @map("checksum") @db.VarChar(128) // SHA-256 hex digest
+  backupType String   @default("DAILY") @map("backup_type") @db.VarChar(20) // DAILY | MANUAL | SAFETY
+  status     String   @default("Valid") @map("status") @db.VarChar(20) // Valid | Corrupted | Deleted
+  createdAt  DateTime @default(now()) @map("created_at") @db.DateTime2
+  createdBy  String   @default("Scheduler") @map("created_by") @db.VarChar(100)
+
+  logs BackupLog[]
+
+  @@index([status, createdAt])
+  @@map("backup_files")
+}
+
+model BackupLog {
+  logId         BigInt   @id @default(autoincrement()) @map("log_id")
+  backupId      BigInt?  @map("backup_id")
+  operationType String   @map("operation_type") @db.VarChar(20) // BACKUP | RESTORE
+  status        String   @map("status") @db.VarChar(20) // SUCCESS | FAILED
+  durationMs    Int      @default(0) @map("duration_ms")
+  errorCode     String?  @map("error_code") @db.VarChar(50)
+  errorMessage  String?  @map("error_message") @db.NVarChar(1000)
+  executedBy    String   @default("Scheduler") @map("executed_by") @db.VarChar(100)
+  executedAt    DateTime @default(now()) @map("executed_at") @db.DateTime2
+
+  backupFile BackupFile? @relation(fields: [backupId], references: [backupId], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([operationType, executedAt])
+  @@map("backup_logs")
+}
