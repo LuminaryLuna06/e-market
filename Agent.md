@@ -45,3 +45,65 @@
 - **Tránh xung đột:** Chỉ `EPIC-00` sửa nền tảng `schema.prisma`, `app.module.ts`, `router.tsx`; thay đổi schema ở Pha 1 phải tạo PR nhỏ báo cả nhóm.
 - **macOS Apple Silicon:** Khai báo `platform: linux/amd64` trong `docker-compose.yml` và bật Rosetta 2 trong Docker Desktop cho SQL Server 2022.
 - **Camera điện thoại (`html5-qrcode`):** Trình duyệt yêu cầu `localhost` hoặc **HTTPS** (dùng `mkcert` / `cloudflared` / `ngrok` khi demo qua Wi-Fi).
+
+## 7. Onboarding cho thành viên mới (Bắt đầu dev từ đâu)
+
+### Bước 1 — Đọc tài liệu trước khi code
+- Đọc nhanh theo thứ tự: `Agent.md` → `docs/CODEBASE_PLAN.md` (CSDL, hợp đồng API `/api/v1/...`, Design Patterns) → `docs/UI_THEME_RECOMMENDATIONS.md` (Light Theme tokens).
+
+### Bước 2 — Chạy môi trường Local
+1. Copy `.env.example` thành `.env` (và `backend/.env` nếu cần).
+2. Khởi động **SQL Server 2022** & tạo 2 CSDL (`eMarketDB`, `eMarketBackupDB`):
+   ```bash
+   docker compose up -d
+   ```
+   *(macOS Apple Silicon: bật **Rosetta 2** trong Docker Desktop trước khi chạy.)*
+3. Cài đặt & khởi chạy **Backend**:
+   ```bash
+   cd backend
+   npm install
+   npm run prisma:generate
+   npx prisma db push --schema=prisma/schema.prisma && npx prisma db push --schema=prisma/backup.prisma
+   # Chạy thêm ràng buộc T-SQL tùy chỉnh (cờ -I bật QUOTED_IDENTIFIER ON cho computed column & filtered index):
+   docker exec -i emarket-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "YourStrong!Passw0rd2026" -C -I -b -d eMarketDB < ../database/ddl-export/001_custom_sqlserver_constraints.sql
+   # Nạp biến môi trường trước khi seed (macOS/Linux):
+   set -a && source .env && set +a && npm run seed
+   # (Windows PowerShell: nạp DATABASE_URL từ .env rồi chạy npm run seed)
+   npm run start:dev
+   ```
+   Kiểm tra Swagger tại `http://localhost:3000/api/docs`. Chạy unit test bằng `npm test` (Jest).
+4. Cài đặt & khởi chạy **Frontend**:
+   ```bash
+   cd frontend
+   npm install
+   npm run dev
+   ```
+   Mở `http://localhost:5173` với 4 khu vực chính: `/pos` (kèm `/pos/shift`), `/kiosk`, `/portal`, `/admin/*`. Toàn bộ route đã được gắn sẵn `ProtectedRoute`, `RoleRedirect`, sidebar lọc quyền trong `AdminShell` và trang placeholder cho `EPIC-01`/`EPIC-02` — thành viên chỉ cần sửa file trong `frontend/src/features/<epic>/`.
+
+### Bước 3 — Tài khoản mẫu (Seed Data)
+- **Mật khẩu chung:** `Password123!` | **PIN Quản lý ca:** `123456`
+
+| Username | Role | Phạm vi mặc định |
+| :--- | :--- | :--- |
+| `superadmin` | `SuperAdmin` | Toàn hệ thống |
+| `sysadmin` | `SystemAdmin` | Toàn hệ thống |
+| `storemanager` | `StoreManager` | Chi nhánh Cầu Giấy |
+| `whmanager` | `WarehouseManager` | Kho Tổng |
+| `whstaff` | `WarehouseStaff` | Kho Tổng |
+| `cashier` | `Cashier` | Chi nhánh Cầu Giấy |
+
+### Bước 4 — Tạo nhánh & điểm bắt đầu theo Epic
+- Tạo nhánh tính năng `feature/epic<X>-<ten>` từ `develop` (nếu chưa có `develop` thì tạo từ `main`).
+
+| Phân hệ | Nhánh gợi ý | Backend Entry | Frontend Entry |
+| :--- | :--- | :--- | :--- |
+| **EPIC-01 (POS & Ưu đãi)** | `feature/epic1-pos` | `backend/src/modules/pos/` | `frontend/src/features/pos/` |
+| **EPIC-02 (Gọi hàng & Kho)** | `feature/epic2-inventory` | `backend/src/modules/inventory/` | `frontend/src/features/inventory/` |
+| **EPIC-03 (Danh mục & Backup)** | `feature/epic3-catalog-backup` | `backend/src/modules/catalog/`, `backend/src/modules/backup/` | `frontend/src/features/catalog/`, `frontend/src/features/backup/` |
+| **EPIC-04 (Kiosk & Portal)** | `feature/epic4-kiosk-portal` | `backend/src/modules/kiosk/`, `backend/src/modules/portal/` | `frontend/src/features/kiosk/`, `frontend/src/features/portal/` |
+
+- **Thứ tự làm chuẩn trong mỗi Epic:**
+  1. DTO & Service (tái sử dụng sẵn Strategy/Observer/Guards đã dựng ở Pha 0).
+  2. Controller & kiểm thử trực tiếp trên Swagger (`/api/docs`).
+  3. Màn hình Frontend (tái sử dụng `BaseCrudLayout`, `BarcodeScannerModal`, `ConfirmPinDialog`, `apiClient`).
+  4. Viết Unit Test (chạy `npm test` trong `backend/`) & mở Pull Request vào `develop`.
