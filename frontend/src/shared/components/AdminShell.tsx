@@ -1,16 +1,21 @@
 import type { ReactNode } from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import {
+  ArrowLeftRight,
   Bell,
   Boxes,
+  ClipboardList,
+  Clock,
   DatabaseBackup,
   LogOut,
   Package,
+  PackageMinus,
   QrCode,
   ScanBarcode,
   ShoppingCart,
+  Warehouse,
 } from 'lucide-react';
-import { useAuthStore } from '@/shared/stores/authStore';
+import { useAuthStore, type UserRole } from '@/shared/stores/authStore';
 
 interface AdminShellProps {
   children: ReactNode;
@@ -21,7 +26,27 @@ interface NavItem {
   to: string;
   label: string;
   icon: typeof Package;
+  allowedRoles?: UserRole[];
   badge?: number;
+}
+
+interface NavGroup {
+  title: string;
+  items: NavItem[];
+}
+
+const ALERT_ALLOWED_ROLES: UserRole[] = [
+  'WarehouseStaff',
+  'WarehouseManager',
+  'StoreManager',
+  'SuperAdmin',
+];
+
+function isVisibleForRole(item: NavItem, role?: UserRole | null): boolean {
+  if (!item.allowedRoles || item.allowedRoles.length === 0) {
+    return true;
+  }
+  return Boolean(role && item.allowedRoles.includes(role));
 }
 
 /**
@@ -33,17 +58,97 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
   const logout = useAuthStore((state) => state.logout);
   const navigate = useNavigate();
 
-  const adminNav: NavItem[] = [
-    { to: '/admin/catalog', label: 'Danh mục', icon: Package },
-    { to: '/admin/inventory/receipts', label: 'Nhập kho (4 mắt)', icon: Boxes, badge: alertCount },
-    { to: '/admin/backup', label: 'Sao lưu & Khôi phục', icon: DatabaseBackup },
+  const navGroups: NavGroup[] = [
+    {
+      title: 'Quản trị & Hệ thống',
+      items: [
+        {
+          to: '/admin/catalog',
+          label: 'Danh mục',
+          icon: Package,
+          allowedRoles: ['StoreManager', 'SystemAdmin', 'SuperAdmin'],
+        },
+        {
+          to: '/admin/backup',
+          label: 'Sao lưu & Khôi phục',
+          icon: DatabaseBackup,
+          allowedRoles: ['SuperAdmin'],
+        },
+      ],
+    },
+    {
+      title: 'Kho & Tồn kho',
+      items: [
+        {
+          to: '/admin/inventory/replenishment',
+          label: 'Gọi hàng (CH → Kho)',
+          icon: ClipboardList,
+          allowedRoles: ['StoreManager', 'WarehouseStaff', 'WarehouseManager', 'SuperAdmin'],
+        },
+        {
+          to: '/admin/inventory/receipts',
+          label: 'Nhập kho (4 mắt)',
+          icon: Boxes,
+          allowedRoles: ['WarehouseStaff', 'WarehouseManager', 'StoreManager', 'SuperAdmin'],
+        },
+        {
+          to: '/admin/inventory/issues',
+          label: 'Xuất kho (4 mắt)',
+          icon: PackageMinus,
+          allowedRoles: ['WarehouseStaff', 'WarehouseManager', 'StoreManager', 'SuperAdmin'],
+        },
+        {
+          to: '/admin/inventory/transfers',
+          label: 'Điều chuyển kho',
+          icon: ArrowLeftRight,
+          allowedRoles: ['WarehouseStaff', 'WarehouseManager', 'StoreManager', 'SuperAdmin'],
+        },
+        {
+          to: '/admin/inventory/alerts',
+          label: 'Cảnh báo tồn kho',
+          icon: Bell,
+          allowedRoles: ALERT_ALLOWED_ROLES,
+          badge: alertCount,
+        },
+        {
+          to: '/admin/inventory/warehouses',
+          label: 'Danh mục kho',
+          icon: Warehouse,
+          allowedRoles: ['WarehouseManager', 'SystemAdmin', 'SuperAdmin'],
+        },
+      ],
+    },
   ];
 
   const workspaceLinks: NavItem[] = [
-    { to: '/pos', label: 'Quầy bán hàng POS', icon: ShoppingCart },
+    {
+      to: '/pos',
+      label: 'Quầy bán hàng POS',
+      icon: ShoppingCart,
+      allowedRoles: ['Cashier', 'StoreManager', 'SuperAdmin'],
+    },
+    {
+      to: '/pos/shift',
+      label: 'Quản lý ca & Z-Report',
+      icon: Clock,
+      allowedRoles: ['Cashier', 'StoreManager', 'SuperAdmin'],
+    },
     { to: '/kiosk', label: 'Trạm Kiosk tra cứu', icon: ScanBarcode },
     { to: '/portal', label: 'Cổng thành viên', icon: QrCode },
   ];
+
+  const visibleGroups = navGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => isVisibleForRole(item, user?.role)),
+    }))
+    .filter((group) => group.items.length > 0);
+
+  const visibleWorkspaceLinks = workspaceLinks.filter((item) =>
+    isVisibleForRole(item, user?.role),
+  );
+
+  const canViewAlerts = Boolean(user && ALERT_ALLOWED_ROLES.includes(user.role));
 
   const handleLogout = () => {
     logout();
@@ -54,7 +159,7 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
     <div className="flex min-h-screen bg-canvas text-ink">
       <aside className="flex w-[244px] shrink-0 flex-col border-r border-border bg-surface">
         <div className="flex h-14 items-center justify-between border-b border-border px-5">
-          <Link to="/admin/catalog" className="flex items-center gap-2">
+          <Link to="/admin" className="flex items-center gap-2">
             <span
               aria-hidden="true"
               className="h-2.5 w-2.5 rounded-[2px] bg-primary"
@@ -69,58 +174,62 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
         </div>
 
         <nav className="flex-1 space-y-6 py-4" aria-label="Điều hướng quản trị">
-          <div>
-            <p className="mb-1.5 px-5 text-[11px] font-medium text-ink-muted">Quản trị hệ thống</p>
-            <ul className="space-y-0.5">
-              {adminNav.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <li key={item.to}>
-                    <NavLink
-                      to={item.to}
-                      className={({ isActive }) =>
-                        `flex items-center justify-between border-l-2 py-2.5 pl-[18px] pr-4 text-[14px] transition-colors ${
-                          isActive
-                            ? 'border-primary bg-canvas font-medium text-primary'
-                            : 'border-transparent text-ink-secondary hover:bg-canvas hover:text-ink'
-                        }`
-                      }
-                    >
-                      <span className="flex items-center gap-2.5">
+          {visibleGroups.map((group) => (
+            <div key={group.title}>
+              <p className="mb-1.5 px-5 text-[11px] font-medium text-ink-muted">{group.title}</p>
+              <ul className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <li key={item.to}>
+                      <NavLink
+                        to={item.to}
+                        className={({ isActive }) =>
+                          `flex items-center justify-between border-l-2 py-2.5 pl-[18px] pr-4 text-[14px] transition-colors ${
+                            isActive
+                              ? 'border-primary bg-canvas font-medium text-primary'
+                              : 'border-transparent text-ink-secondary hover:bg-canvas hover:text-ink'
+                          }`
+                        }
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Icon className="h-4 w-4 shrink-0" />
+                          <span>{item.label}</span>
+                        </span>
+                        {item.badge && item.badge > 0 ? (
+                          <span className="tabular-price inline-flex min-w-[20px] items-center justify-center rounded-badge border border-accent/35 bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent">
+                            {item.badge}
+                          </span>
+                        ) : null}
+                      </NavLink>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+
+          {visibleWorkspaceLinks.length > 0 ? (
+            <div className="border-t border-border pt-4">
+              <p className="mb-1.5 px-5 text-[11px] font-medium text-ink-muted">Khu vực vận hành</p>
+              <ul className="space-y-0.5">
+                {visibleWorkspaceLinks.map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <li key={item.to}>
+                      <Link
+                        to={item.to}
+                        className="flex items-center gap-2.5 border-l-2 border-transparent py-2 pl-[18px] pr-4 text-[14px] text-ink-secondary transition-colors hover:bg-canvas hover:text-ink"
+                      >
                         <Icon className="h-4 w-4 shrink-0" />
                         <span>{item.label}</span>
-                      </span>
-                      {item.badge && item.badge > 0 ? (
-                        <span className="tabular-price inline-flex min-w-[20px] items-center justify-center rounded-badge border border-accent/35 bg-accent-soft px-1.5 py-0.5 text-[11px] font-medium text-accent">
-                          {item.badge}
-                        </span>
-                      ) : null}
-                    </NavLink>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-
-          <div className="border-t border-border pt-4">
-            <p className="mb-1.5 px-5 text-[11px] font-medium text-ink-muted">Khu vực vận hành</p>
-            <ul className="space-y-0.5">
-              {workspaceLinks.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <li key={item.to}>
-                    <Link
-                      to={item.to}
-                      className="flex items-center gap-2.5 border-l-2 border-transparent py-2 pl-[18px] pr-4 text-[14px] text-ink-secondary transition-colors hover:bg-canvas hover:text-ink"
-                    >
-                      <Icon className="h-4 w-4 shrink-0" />
-                      <span>{item.label}</span>
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
         </nav>
 
         <div className="border-t border-border p-4">
@@ -151,17 +260,19 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
             Hệ thống Quản lý Siêu thị · Chi nhánh Cầu Giấy
           </span>
           <div className="flex items-center gap-3">
-            <button
-              type="button"
-              className="inline-flex h-8 items-center gap-1.5 rounded-control border border-border bg-surface px-2.5 text-[12px] font-medium text-ink-secondary hover:bg-canvas hover:text-ink"
-              title="Cảnh báo tồn kho (Socket.IO sẵn sàng)"
-            >
-              <Bell className="h-3.5 w-3.5 text-accent" />
-              <span>Cảnh báo kho</span>
-              {alertCount > 0 ? (
-                <span className="tabular-price font-semibold text-accent">({alertCount})</span>
-              ) : null}
-            </button>
+            {canViewAlerts ? (
+              <Link
+                to="/admin/inventory/alerts"
+                className="inline-flex h-8 items-center gap-1.5 rounded-control border border-border bg-surface px-2.5 text-[12px] font-medium text-ink-secondary hover:bg-canvas hover:text-ink"
+                title="Cảnh báo tồn kho (Socket.IO sẵn sàng)"
+              >
+                <Bell className="h-3.5 w-3.5 text-accent" />
+                <span>Cảnh báo kho</span>
+                {alertCount > 0 ? (
+                  <span className="tabular-price font-semibold text-accent">({alertCount})</span>
+                ) : null}
+              </Link>
+            ) : null}
           </div>
         </header>
 

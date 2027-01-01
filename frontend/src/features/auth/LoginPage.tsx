@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, QrCode, ScanBarcode } from 'lucide-react';
 import { apiClient } from '@/shared/lib/apiClient';
+import { getDefaultRouteForRole } from '@/shared/lib/roleRoutes';
 import { formatMessage } from '@/shared/constants/messageCodes';
 import { useAuthStore, type AuthUser } from '@/shared/stores/authStore';
 
@@ -45,14 +46,7 @@ export function LoginPage() {
       }
 
       setAuth(token, user);
-
-      if (user.role === 'Cashier') {
-        navigate('/pos', { replace: true });
-      } else if (user.role === 'WarehouseStaff' || user.role === 'WarehouseManager') {
-        navigate('/admin/inventory/receipts', { replace: true });
-      } else {
-        navigate('/admin/catalog', { replace: true });
-      }
+      navigate(getDefaultRouteForRole(user.role), { replace: true });
     } catch {
       setError(
         formatMessage('MS05', 'Tên đăng nhập hoặc mật khẩu không đúng, hoặc máy chủ chưa sẵn sàng.'),

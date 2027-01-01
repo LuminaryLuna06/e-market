@@ -8,7 +8,6 @@ interface PortalOrderRow {
   purchasedAt: string;
   storeName: string;
   totalAmount: number;
-  pointsEarned: number;
 }
 
 type LoyaltyTier = 'STANDARD' | 'ELITE' | 'VIP';
@@ -28,7 +27,7 @@ const SAMPLE_MEMBER = {
   tier: 'ELITE' as LoyaltyTier,
   quarterSpend: 3_450_000,
   vipThreshold: 5_000_000,
-  pointBalance: 420,
+  cardIssuedDate: '2026-06-15',
 };
 
 const SAMPLE_HISTORY: PortalOrderRow[] = [
@@ -37,21 +36,18 @@ const SAMPLE_HISTORY: PortalOrderRow[] = [
     purchasedAt: '2026-12-28T18:15:00Z',
     storeName: 'Cầu Giấy',
     totalAmount: 172000,
-    pointsEarned: 17,
   },
   {
     orderNo: 'ORD-202612-0031',
     purchasedAt: '2026-12-21T10:40:00Z',
     storeName: 'Cầu Giấy',
     totalAmount: 420000,
-    pointsEarned: 42,
   },
   {
     orderNo: 'ORD-202612-0019',
     purchasedAt: '2026-12-11T19:05:00Z',
     storeName: 'Đống Đa',
     totalAmount: 685000,
-    pointsEarned: 68,
   },
 ];
 
@@ -106,9 +102,9 @@ export function PortalPage() {
           </div>
 
           <div className="flex items-center justify-between border-t border-border pt-3 text-[13px]">
-            <span className="text-ink-secondary">Điểm khả dụng</span>
-            <span className="tabular-price font-display text-[16px] font-semibold text-ink">
-              {SAMPLE_MEMBER.pointBalance} điểm
+            <span className="text-ink-secondary">Ngày cấp thẻ</span>
+            <span className="tabular-price font-display text-[15px] font-semibold text-ink">
+              {formatDate(SAMPLE_MEMBER.cardIssuedDate)}
             </span>
           </div>
         </section>
@@ -162,9 +158,7 @@ export function PortalPage() {
                   <p className="tabular-price font-display text-[15px] font-semibold text-ink">
                     {formatVnd(order.totalAmount)}
                   </p>
-                  <p className="tabular-price text-[12px] text-primary">
-                    +{order.pointsEarned} điểm
-                  </p>
+                  <p className="text-[12px] text-ink-secondary">Hoàn tất</p>
                 </div>
               </li>
             ))}
