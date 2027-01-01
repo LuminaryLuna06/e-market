@@ -1,0 +1,92 @@
+@startuml
+title EPIC-03 | DM-UC01a: Them moi danh muc thu cong (San pham / Nganh hang)
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quan ly danh muc\n(StoreManager)" as manager
+boundary "CatalogListView\n(BaseCrudLayout)" as listUI
+boundary "CreateCatalogForm\n(Web / html5-qrcode)" as createUI
+control "CreateCatalogController" as ctrl
+control "AuthorizationService" as authSvc
+control "SyncService" as syncSvc
+entity "UserAccount\n(user_accounts)" as userEnt
+entity "Product / Category\n(products / categories)" as catEnt
+entity "AuditLog\n(audit_logs - append-only)" as auditEnt
+
+note over listUI, ctrl
+  Luu y truy vet danh so UC:
+  - Form-No.4-CD-Epic3-v2: DM-UC01 = Tao moi, DM-UC02 = Xem danh sach/chi tiet.
+  - README.md (ban cu): dao nguoc DM-UC01 = Xem, DM-UC02 = Them moi.
+  So do nay bam theo chuan Form-No.4-CD-Epic3-v2 (DM-UC01a: tao moi thu cong).
+end note
+
+manager -> listUI : Nhan "Them moi" tren tab San pham / Nganh hang
+listUI -> ctrl : requestOpenCreateForm(catalogType, token)
+ctrl -> authSvc : checkRole(token, STORE_MANAGER)
+authSvc -> userEnt : findById(userId)
+userEnt --> authSvc : UserAccount (role, storeScope)
+authSvc --> ctrl : authorized = true
+
+alt Khong co quyen CRUD (vi du: tai khoan chi nhanh read-only)
+  ctrl --> listUI : 403 Forbidden (khong du quyen thao tac)
+  listUI --> manager : Thong bao tu choi truy cap & an nut Them moi
+else Du quyen Quan ly danh muc
+  ctrl --> listUI : OK (catalogType, danh sach nganh hang ACTIVE)
+  listUI --> createUI : Mo CreateCatalogForm (mac dinh ACTIVE, version = 1)
+  createUI --> manager : Hien thi form nhap lieu
+
+  opt Nhap / quet ma SKU / Barcode (chi voi San pham)
+    alt Quet bang camera thiet bi (html5-qrcode)
+      manager -> createUI : Mo camera & dua ma vach vao khung quet
+      createUI -> createUI : Giai ma barcode bang html5-qrcode -> dien o SKU/Barcode
+    else Nhap thu cong bang ban phim
+      manager -> createUI : Nhap ma SKU/Barcode bang ban phim
+    end
+  end
+
+  manager -> createUI : Nhap thong tin (ma, ten, nganh hang, DVT, gia ban...) & nhan "Luu"
+  createUI -> ctrl : POST /api/v1/catalog/{type} (payload, catalogType)
+
+  ctrl -> authSvc : verifyRole(token, STORE_MANAGER)
+  authSvc --> ctrl : valid = true
+
+  ctrl -> ctrl : validateFields(bat buoc, gia ban >= 0, dinh dang ma)
+  alt Thieu truong bat buoc hoac sai dinh dang
+    ctrl --> createUI : 400 Bad Request (MS07: fieldErrors)
+    createUI --> manager : To do o loi & hien thi MS07 (Truong bat buoc / sai dinh dang)
+  else Du lieu dau vao hop le
+    ctrl -> catEnt : existsByCodeOrBarcode(code, barcode)
+    catEnt --> ctrl : isDuplicate
+
+    alt Ma danh muc / Barcode bi trung
+      ctrl --> createUI : 409 Conflict (MS05: ma da ton tai)
+      createUI --> manager : To do o Ma & hien thi MS05 (Ma da ton tai trong he thong)
+    else Ma duy nhat
+      group ACID Transaction (eMarketDB)
+        ctrl -> catEnt : insert(record, status=ACTIVE, version=1)
+        catEnt --> ctrl : createdRecord (id, code, version=1)
+        alt Loi ket noi CSDL / Transaction that bai
+          catEnt --> ctrl : DBException (rollback)
+          ctrl --> createUI : 500 Internal Error (MS01)
+          createUI --> manager : Hien thi MS01 (Loi ket noi CSDL. Du lieu chua duoc luu)
+        else Luu thanh cong
+          ctrl -> auditEnt : append(CREATE, targetEntity, targetId, newValue, modifiedBy, modifiedAt)
+          auditEnt --> ctrl : auditLogId
+        end
+      end
+
+      opt Commit thanh cong
+        ctrl -> syncSvc : triggerCatalogSync(catalogType, createdRecord.id)
+        syncSvc --> ctrl : SyncStatus (SUCCESS / FAILED)
+        ctrl --> createUI : 201 Created (MS02, createdRecord)
+        createUI --> listUI : Dong form & lam moi bang danh sach
+        listUI --> manager : Hien thi MS02 (Them moi danh muc thanh cong)
+      end
+    end
+  end
+end
+
+@enduml

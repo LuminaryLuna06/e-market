@@ -1,0 +1,92 @@
+@startuml
+title POS-UC01: Mở ca, Tự khóa phiên (15 phút), Đóng ca & Z-Report trên Web
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Nhân viên thu ngân" as cashier
+actor "Bộ đếm phiên\n(Inactivity Timer)" as timer
+actor "Quản lý ca" as manager
+
+boundary "Màn hình Ca làm việc\n(PosShiftUI)" as shiftUI
+boundary "Khung tự khóa phiên\n(SessionLockBoundary)" as lockUI
+boundary "Bộ kích hoạt hết hạn\n(SessionTimerBoundary)" as timerUI
+boundary "Cổng thông báo\n(NotificationBoundary)" as notiUI
+
+control "ShiftController" as shiftCtrl
+control "ShiftService" as shiftSvc
+control "AuthService" as authSvc
+
+entity "WorkShifts DB\n(work_shifts)" as shiftDB
+entity "Orders & Payments DB\n(orders, payments)" as orderDB
+entity "UserAccounts DB\n(user_accounts)" as userDB
+
+== 1. Mở ca bán hàng (Opening Float) ==
+cashier -> shiftUI : Truy cập /pos, nhập tiền mặt đầu ca (opening_cash) & chọn "Mở ca"
+shiftUI -> shiftCtrl : POST /api/v1/pos/shifts/open {store_id, opening_cash}
+shiftCtrl -> shiftSvc : openShift(cashierId, storeId, openingCash)
+shiftSvc -> shiftDB : Kiểm tra ca đang OPEN của thu ngân tại store_id
+shiftDB --> shiftSvc : Kết quả truy vấn ca hiện tại
+
+alt Đã có ca đang mở (OPEN)
+  shiftSvc --> shiftCtrl : Trả lỗi 409 Conflict (MS04: Ca bán hàng đang hoạt động)
+  shiftCtrl --> shiftUI : HTTP 409 + thông báo MS04
+  shiftUI --> cashier : Hiển thị cảnh báo & điều hướng về màn hình bán hàng hiện tại
+else Chưa có ca mở & opening_cash >= 0
+  shiftSvc -> shiftDB : INSERT work_shifts (status='OPEN', opening_cash, opened_at)
+  shiftDB --> shiftSvc : Trả về shift_id vừa tạo
+  shiftSvc --> shiftCtrl : Kết quả mở ca thành công
+  shiftCtrl --> shiftUI : HTTP 201 Created {shift_id, opened_at, opening_cash}
+  shiftUI --> cashier : Khởi tạo màn hình POS Web & reset bộ đếm 15 phút
+end
+
+== 2. Tự động khóa phiên sau 15 phút không thao tác ==
+timer -> timerUI : Hết 900 giây không phát sinh tương tác chuột/phím/chạm
+timerUI -> shiftCtrl : POST /api/v1/pos/shifts/{id}/lock (kích hoạt khóa màn hình)
+shiftCtrl -> shiftSvc : lockSession(shiftId)
+shiftSvc -> shiftDB : Ghi nhận trạng thái tạm khóa phiên (session_locked=true)
+shiftDB --> shiftSvc : Đã cập nhật
+shiftSvc --> shiftCtrl : Trả trạng thái LOCKED
+shiftCtrl --> lockUI : Bật màn hình khóa POS (giữ nguyên giỏ hàng DRAFT)
+lockUI --> cashier : Hiển thị overlay khóa phiên, yêu cầu nhập mật khẩu/PIN mở khóa
+
+cashier -> lockUI : Nhập mật khẩu/PIN tài khoản thu ngân
+lockUI -> shiftCtrl : POST /api/v1/auth/unlock-session {password}
+shiftCtrl -> authSvc : verifyCredentials(cashierId, password)
+authSvc -> userDB : Đọc password_hash theo user_id
+userDB --> authSvc : Thông tin tài khoản
+alt Mật khẩu/PIN đúng
+  authSvc --> shiftCtrl : Xác thực thành công
+  shiftCtrl -> shiftDB : UPDATE session_locked=false
+  shiftDB --> shiftCtrl : Hoàn tất
+  shiftCtrl --> lockUI : HTTP 200 OK
+  lockUI --> cashier : Mở khóa màn hình POS, khôi phục bộ đếm 15 phút
+else Mật khẩu/PIN sai
+  authSvc --> shiftCtrl : Trả lỗi 401 Unauthorized (MS02)
+  shiftCtrl --> lockUI : HTTP 401 + thông báo lỗi MS02
+  lockUI --> cashier : Báo sai thông tin, giữ nguyên màn hình khóa
+end
+
+== 3. Đóng ca, kiểm đếm tiền mặt & xem Z-Report trên trình duyệt ==
+cashier -> shiftUI : Chọn "Đóng ca", nhập tổng tiền mặt thực đếm (closing_cash)
+shiftUI -> shiftCtrl : POST /api/v1/pos/shifts/{id}/close {closing_cash, note}
+shiftCtrl -> shiftSvc : closeShift(shiftId, closingCash, note)
+shiftSvc -> orderDB : Tổng hợp doanh thu ca (CASH, BANK_TRANSFER, đơn COMPLETED/CANCELLED)
+orderDB --> shiftSvc : Tổng tiền lý thuyết (expected_cash) & thống kê hóa đơn
+shiftSvc -> shiftSvc : Tính difference_amount = closing_cash - expected_cash
+
+shiftSvc -> shiftDB : UPDATE work_shifts (status='CLOSED', closing_cash, difference_amount, closed_at)
+shiftDB --> shiftSvc : Đã chốt ca bất biến
+
+opt Có chênh lệch tiền mặt (difference_amount != 0)
+  shiftSvc -> notiUI : Gửi cảnh báo lệch quỹ cuối ca {shift_id, difference_amount, note}
+  notiUI --> manager : Hiển thị thông báo đối soát tiền mặt ca làm việc trên Web Admin
+end
+
+shiftSvc --> shiftCtrl : Dữ liệu Z-Report đầy đủ
+shiftCtrl --> shiftUI : HTTP 200 OK {zReport: expected_cash, closing_cash, difference_amount, totals}
+shiftUI --> cashier : Hiển thị báo cáo Z-Report trực tiếp trên trình duyệt (không dùng máy in nhiệt)
+
+@enduml

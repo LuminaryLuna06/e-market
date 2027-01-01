@@ -1,0 +1,149 @@
+@startuml
+title GH-UC02: Kiểm tra tồn khả dụng & Duyệt yêu cầu gọi hàng (4 mắt + Tạo StockTransfer)
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quản lý kho\n(WarehouseManager)" as mgr
+actor "Nhân viên cửa hàng\n(Người lập phiếu)" as staff
+boundary "ReplenishmentApprovalUI\n(Web Màn hình Duyệt gọi hàng)" as ui
+boundary "AlertNotificationUI\n(Socket.IO Toast / Bell)" as notifyUI
+control "ReplenishmentController\n(/api/v1/inventory/replenishments/:id)" as ctrl
+control "ReplenishmentService" as svc
+control "AlertsGateway\n(Socket.IO)" as ws
+entity "store_replenishment_requests" as reqDB
+entity "store_replenishment_items" as itemDB
+entity "inventory_balances" as balDB
+entity "stock_transfers" as tfDB
+entity "stock_transfer_items" as tfiDB
+entity "audit_logs" as auditDB
+
+mgr -> ui : Mở chi tiết phiếu gọi hàng PENDING_APPROVAL
+activate ui
+ui -> ctrl : GET /api/v1/inventory/replenishments/:id
+activate ctrl
+ctrl -> svc : getDetailWithAvailability(id)
+activate svc
+svc -> reqDB : SELECT phiếu gọi hàng + store_replenishment_items
+activate reqDB
+reqDB --> svc : Thông tin phiếu (created_by, supplying_warehouse_id, status)
+deactivate reqDB
+svc -> balDB : SELECT quantity_on_hand, quantity_reserved, quantity_available\ntại kho nguồn cho từng product_id
+activate balDB
+balDB --> svc : Tồn khả dụng kho nguồn
+deactivate balDB
+svc --> ctrl : Chi tiết phiếu & tồn khả dụng thực tế
+deactivate svc
+ctrl --> ui : 200 OK
+deactivate ctrl
+ui --> mgr : Hiển thị chi tiết mặt hàng, qty_requested vs quantity_available
+
+mgr -> ui : Chọn thao tác: Duyệt (APPROVE) kèm qty_approved\nhoặc Từ chối (REJECT) kèm lý do
+
+ui -> ctrl : POST /api/v1/inventory/replenishments/:id/decision\n{decision, items[{id, qty_approved}], reject_reason}
+activate ctrl
+ctrl -> svc : processDecision(id, dto, currentUser)
+activate svc
+
+svc -> reqDB : SELECT phiếu gọi hàng WHERE id = :id
+activate reqDB
+reqDB --> svc : request (status, created_by, supplying_warehouse_id, requesting_store_id)
+deactivate reqDB
+
+alt Trạng thái phiếu != PENDING_APPROVAL
+    svc --> ctrl : Throw ConflictException (MS05: Phiếu đã được xử lý)
+    ctrl --> ui : 409 Conflict
+    ui --> mgr : Thông báo phiếu không còn ở trạng thái chờ duyệt
+else Vi phạm nguyên tắc 4 mắt (created_by == currentUser.id)
+    svc --> ctrl : Throw ForbiddenException (MS03: Không được tự duyệt phiếu do mình lập)
+    ctrl --> ui : 403 Forbidden
+    ui --> mgr : Hiển thị cảnh báo vi phạm nguyên tắc 4 mắt
+else Quản lý kho TỪ CHỐI phiếu (decision == REJECT)
+    svc -> reqDB : UPDATE status = 'REJECTED', approved_by = currentUser.id,\nreject_reason, approved_at = NOW
+    activate reqDB
+    reqDB --> svc : OK
+    deactivate reqDB
+    svc -> auditDB : INSERT audit_logs (action = 'REJECT_REPLENISHMENT')
+    activate auditDB
+    auditDB --> svc : OK
+    deactivate auditDB
+    svc -> ws : emit('replenishment:updated', {requestId, status: 'REJECTED'})
+    activate ws
+    ws -> notifyUI : Đẩy thông báo phiếu bị từ chối kèm lý do
+    activate notifyUI
+    notifyUI --> staff : Hiển thị thông báo từ chối yêu cầu gọi hàng
+    deactivate notifyUI
+    deactivate ws
+    svc --> ctrl : Result (REJECTED)
+    ctrl --> ui : 200 OK
+    ui --> mgr : Xác nhận đã từ chối phiếu gọi hàng
+else Quản lý kho DUYỆT phiếu (decision == APPROVE)
+    group BEGIN $transaction (SQL Server ACID)
+        svc -> balDB : SELECT id, quantity_on_hand, quantity_reserved, quantity_available\nFROM inventory_balances WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id = supplying_warehouse_id AND product_id IN (...)
+        activate balDB
+        balDB --> svc : Bản ghi tồn kho đã khóa dòng
+        deactivate balDB
+
+        alt Không đủ tồn khả dụng (qty_approved > quantity_available)
+            svc -> svc : ROLLBACK $transaction
+            svc --> ctrl : Throw UnprocessableEntityException\n(MS08: Kho nguồn không đủ tồn khả dụng để giữ chỗ)
+            ctrl --> ui : 422 Unprocessable Entity
+            ui --> mgr : Cảnh báo thiếu tồn khả dụng, đề nghị giảm qty_approved hoặc từ chối
+        else Đủ tồn khả dụng (qty_approved <= quantity_available)
+            loop Từng dòng sản phẩm được duyệt
+                svc -> itemDB : UPDATE store_replenishment_items\nSET qty_approved = dto.qty_approved
+                activate itemDB
+                itemDB --> svc : OK
+                deactivate itemDB
+
+                svc -> balDB : UPDATE inventory_balances\nSET quantity_reserved += qty_approved,\nquantity_available = quantity_on_hand - (quantity_reserved + qty_approved)
+                activate balDB
+                balDB --> svc : Đã giữ chỗ tồn kho nguồn
+                deactivate balDB
+            end
+
+            svc -> reqDB : UPDATE store_replenishment_requests\nSET status = 'APPROVED', approved_by = currentUser.id, approved_at = NOW
+            activate reqDB
+            reqDB --> svc : OK
+            deactivate reqDB
+
+            svc -> tfDB : INSERT stock_transfers\n(from_wh_id = supplying_warehouse_id, to_wh_id = store.warehouse_id,\nreplenishment_id = id, status = 'DRAFT', created_by = currentUser.id)
+            activate tfDB
+            tfDB --> svc : transfer_id, transfer_code
+            deactivate tfDB
+
+            loop Từng dòng hàng có qty_approved > 0
+                svc -> tfiDB : INSERT stock_transfer_items\n(transfer_id, product_id, qty = qty_approved)
+                activate tfiDB
+                tfiDB --> svc : OK
+                deactivate tfiDB
+            end
+
+            svc -> auditDB : INSERT audit_logs (action = 'APPROVE_REPLENISHMENT', transfer_id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+            svc -> svc : COMMIT $transaction
+        end
+    end
+
+    svc -> ws : emit('replenishment:updated', {requestId, status: 'APPROVED', transferCode})
+    activate ws
+    ws -> notifyUI : Đẩy thông báo phiếu đã duyệt & mã phiếu điều chuyển
+    activate notifyUI
+    notifyUI --> staff : Hiển thị thông báo gọi hàng đã được duyệt
+    deactivate notifyUI
+    deactivate ws
+
+    svc --> ctrl : Result (APPROVED + transfer_code)
+    ctrl --> ui : 200 OK
+    ui --> mgr : Hiển thị xác nhận đã giữ chỗ & tự động tạo StockTransfer (DRAFT)
+end
+deactivate svc
+deactivate ctrl
+
+deactivate ui
+@enduml

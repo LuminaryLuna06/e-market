@@ -1,0 +1,209 @@
+@startuml
+title TK-UC02: Điều chuyển kho nội bộ (StockTransfer: DRAFT -> IN_TRANSIT -> COMPLETED)
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Thủ kho nguồn\n(Source WarehouseStaff)" as srcStaff
+actor "Thủ kho nhận\n(Dest WarehouseStaff)" as dstStaff
+boundary "StockTransferDispatchUI\n(Web Kho nguồn xuất điều chuyển)" as srcUI
+boundary "StockTransferReceiveUI\n(Web Kho nhận xác nhận)" as dstUI
+boundary "AlertNotificationUI\n(Socket.IO Toast / Bell)" as notifyUI
+control "StockTransferController\n(/api/v1/inventory/transfers)" as ctrl
+control "StockTransferService" as svc
+control "EventEmitter\n(@nestjs/event-emitter)" as emitter
+control "StockAlertObserver" as observer
+control "AlertsGateway\n(Socket.IO)" as ws
+entity "stock_transfers" as tfDB
+entity "stock_transfer_items" as tfiDB
+entity "inventory_balances" as balDB
+entity "product_batches" as batchDB
+entity "stock_alerts" as alertDB
+entity "audit_logs" as auditDB
+
+group Giai đoạn 1: Kho nguồn xuất hàng điều chuyển (DRAFT -> IN_TRANSIT)
+    srcStaff -> srcUI : Mở phiếu điều chuyển DRAFT (sinh từ GH-UC02 hoặc tạo trực tiếp)\nvà nhấn "Xuất điều chuyển (IN_TRANSIT)"
+    activate srcUI
+    srcUI -> ctrl : POST /api/v1/inventory/transfers/:id/dispatch
+    activate ctrl
+    ctrl -> svc : dispatchTransfer(id, currentUser)
+    activate svc
+
+    group BEGIN $transaction (SQL Server ACID)
+        svc -> tfDB : SELECT * FROM stock_transfers WITH (UPDLOCK, ROWLOCK) WHERE id = :id
+        activate tfDB
+        tfDB --> svc : transfer (from_wh_id, to_wh_id, status, replenishment_id)
+        deactivate tfDB
+
+        alt Trạng thái phiếu != DRAFT hoặc from_wh_id == to_wh_id
+            svc -> svc : ROLLBACK $transaction
+            svc --> ctrl : Throw ConflictException (MS05: Trạng thái phiếu điều chuyển không hợp lệ)
+            ctrl --> srcUI : 409 Conflict
+            srcUI --> srcStaff : Thông báo không thể xuất điều chuyển
+        else Hợp lệ (status == DRAFT)
+            svc -> tfiDB : SELECT * FROM stock_transfer_items WHERE transfer_id = :id
+            activate tfiDB
+            tfiDB --> svc : items[]
+            deactivate tfiDB
+
+            loop Từng mặt hàng điều chuyển
+                svc -> balDB : SELECT id, quantity_on_hand, quantity_reserved, quantity_available\nFROM inventory_balances WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id = from_wh_id AND product_id = item.product_id
+                activate balDB
+                balDB --> svc : Tồn kho nguồn đã khóa dòng
+                deactivate balDB
+
+                svc -> batchDB : SELECT batch_id, batch_no, expiry_date, qty_remaining\nFROM product_batches WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id = from_wh_id AND product_id = item.product_id AND qty_remaining > 0\nORDER BY expiry_date ASC, batch_id ASC (FEFO)
+                activate batchDB
+                batchDB --> svc : Danh sách lô FEFO đã khóa dòng
+                deactivate batchDB
+
+                alt CHỐNG ÂM KHO: quantity_on_hand < qty HOẶC tổng qty_remaining < qty
+                    svc -> svc : ROLLBACK $transaction
+                    svc --> ctrl : Throw UnprocessableEntityException\n(MS08: Kho nguồn không đủ tồn — chặn âm kho tuyệt đối)
+                    ctrl --> srcUI : 422 Unprocessable Entity
+                    srcUI --> srcStaff : Cảnh báo thiếu tồn kho nguồn, đã rollback
+                else Đủ tồn kho — Trừ kho nguồn theo FEFO
+                    loop Trừ từng lô theo FEFO
+                        svc -> batchDB : UPDATE product_batches SET qty_remaining -= takeQty
+                        activate batchDB
+                        batchDB --> svc : OK
+                        deactivate batchDB
+                        svc -> tfiDB : Lưu thông tin batch_no, expiry_date đã xuất
+                        activate tfiDB
+                        tfiDB --> svc : OK
+                        deactivate tfiDB
+                    end
+
+                    svc -> balDB : UPDATE inventory_balances (from_wh_id)\nSET quantity_on_hand -= qty,\nquantity_reserved = MAX(0, quantity_reserved - reservedUsed),\nquantity_available = (quantity_on_hand - qty) - new_reserved
+                    activate balDB
+                    balDB --> svc : Đã trừ tồn kho nguồn
+                    deactivate balDB
+                end
+            end
+
+            svc -> tfDB : UPDATE stock_transfers\nSET status = 'IN_TRANSIT', dispatched_by = currentUser.id, dispatched_at = NOW
+            activate tfDB
+            tfDB --> svc : OK
+            deactivate tfDB
+
+            svc -> auditDB : INSERT audit_logs (action = 'DISPATCH_TRANSFER', target_id = id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+            svc -> svc : COMMIT $transaction
+        end
+    end
+
+    svc -> emitter : emit('stock.changed', {warehouseId: from_wh_id, productId, triggeredBy: 'TRANSFER_OUT'})
+    activate emitter
+    emitter -> observer : Đánh giá lại ngưỡng kho nguồn
+    activate observer
+    observer -> alertDB : Upsert/Resolve stock_alerts kho nguồn
+    activate alertDB
+    alertDB --> observer : OK
+    deactivate alertDB
+    deactivate observer
+    deactivate emitter
+
+    svc -> ws : emit('transfer:in_transit', {transferId, toWarehouseId: to_wh_id})
+    activate ws
+    ws -> notifyUI : Thông báo có lô hàng đang điều chuyển tới kho nhận
+    activate notifyUI
+    notifyUI --> dstStaff : Hiển thị thông báo chuẩn bị tiếp nhận lô hàng IN_TRANSIT
+    deactivate notifyUI
+    deactivate ws
+
+    svc --> ctrl : StockTransferDTO (IN_TRANSIT)
+    deactivate svc
+    ctrl --> srcUI : 200 OK
+    deactivate ctrl
+    srcUI --> srcStaff : Xác nhận đã xuất điều chuyển (IN_TRANSIT) & trừ tồn kho nguồn (MS02)
+    deactivate srcUI
+end
+
+group Giai đoạn 2: Kho nhận xác nhận nhận hàng thực tế (IN_TRANSIT -> COMPLETED)
+    dstStaff -> dstUI : Kiểm đếm hàng thực nhận tại kho đích\nvà nhấn "Xác nhận đã nhận đủ (COMPLETED)"
+    activate dstUI
+    dstUI -> ctrl : POST /api/v1/inventory/transfers/:id/complete\n{items[{item_id, qty_received}]}
+    activate ctrl
+    ctrl -> svc : completeTransfer(id, dto, currentUser)
+    activate svc
+
+    group BEGIN $transaction (SQL Server ACID)
+        svc -> tfDB : SELECT * FROM stock_transfers WITH (UPDLOCK, ROWLOCK) WHERE id = :id
+        activate tfDB
+        tfDB --> svc : transfer (from_wh_id, to_wh_id, status)
+        deactivate tfDB
+
+        alt Trạng thái phiếu != IN_TRANSIT
+            svc -> svc : ROLLBACK $transaction
+            svc --> ctrl : Throw ConflictException (MS05: Phiếu chưa ở trạng thái IN_TRANSIT)
+            ctrl --> dstUI : 409 Conflict
+            dstUI --> dstStaff : Hiển thị lỗi trạng thái phiếu không hợp lệ
+        else Hợp lệ (status == IN_TRANSIT)
+            loop Từng dòng hàng thực nhận tại kho đích
+                svc -> batchDB : SELECT batch_id FROM product_batches WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id = to_wh_id, product_id, batch_no
+                activate batchDB
+                batchDB --> svc : Lô hiện tại (hoặc null)
+                deactivate batchDB
+
+                svc -> batchDB : UPSERT product_batches (to_wh_id)\n(+qty_received, giữ nguyên batch_no & expiry_date)
+                activate batchDB
+                batchDB --> svc : Đã cộng lô tại kho nhận
+                deactivate batchDB
+
+                svc -> balDB : SELECT id FROM inventory_balances WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id = to_wh_id, product_id
+                activate balDB
+                balDB --> svc : Tồn kho đích (hoặc null)
+                deactivate balDB
+
+                svc -> balDB : UPSERT inventory_balances (to_wh_id)\nSET quantity_on_hand += qty_received,\nquantity_available = (quantity_on_hand + qty_received) - quantity_reserved
+                activate balDB
+                balDB --> svc : Đã cộng tồn kho đích
+                deactivate balDB
+            end
+
+            svc -> tfDB : UPDATE stock_transfers\nSET status = 'COMPLETED', received_by = currentUser.id, completed_at = NOW
+            activate tfDB
+            tfDB --> svc : OK
+            deactivate tfDB
+
+            svc -> auditDB : INSERT audit_logs (action = 'COMPLETE_TRANSFER', target_id = id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+            svc -> svc : COMMIT $transaction
+        end
+    end
+
+    svc -> emitter : emit('stock.changed', {warehouseId: to_wh_id, productId, triggeredBy: 'TRANSFER_IN'})
+    activate emitter
+    emitter -> observer : Đánh giá lại ngưỡng kho nhận (giải quyết LOW_STOCK / kiểm OVER_STOCK)
+    activate observer
+    observer -> alertDB : Upsert/Resolve stock_alerts kho nhận
+    activate alertDB
+    alertDB --> observer : OK
+    deactivate alertDB
+    deactivate observer
+    deactivate emitter
+
+    svc -> ws : emit('transfer:completed', {transferId, fromWarehouseId: from_wh_id})
+    activate ws
+    ws -> notifyUI : Thông báo kho đích đã nhận hàng hoàn tất
+    activate notifyUI
+    notifyUI --> srcStaff : Hiển thị xác nhận hoàn tất điều chuyển nội bộ
+    deactivate notifyUI
+    deactivate ws
+
+    svc --> ctrl : StockTransferDTO (COMPLETED)
+    deactivate svc
+    ctrl --> dstUI : 200 OK
+    deactivate ctrl
+    dstUI --> dstStaff : Xác nhận nhập kho điều chuyển thành công & đã cộng tồn kho đích (MS02)
+    deactivate dstUI
+end
+
+@enduml

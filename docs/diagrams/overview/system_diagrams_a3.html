@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>eMarket — Sơ đồ Tổng quan (Chuẩn in A3 Landscape)</title>
+  <style>
+    @page { size: A3 landscape; margin: 8mm; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Inter", "Segoe UI", Arial, sans-serif;
+      background: #F8F9FA;
+      color: #1F2933;
+    }
+    .sheet {
+      width: 404mm;
+      height: 281mm;
+      margin: 8px auto;
+      background: #FFFFFF;
+      border: 1px solid #E2E6EA;
+      border-radius: 6px;
+      padding: 8mm;
+      display: flex;
+      flex-direction: column;
+      page-break-after: always;
+      overflow: hidden;
+    }
+    .sheet:last-child { page-break-after: auto; }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      border-bottom: 2px solid #059669;
+      padding-bottom: 4px;
+      margin-bottom: 8px;
+    }
+    h1 { font-size: 16pt; margin: 0; color: #1F2933; }
+    .meta { font-size: 9.5pt; color: #4B5563; }
+    .diagram-box {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+    .diagram-box svg {
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+    }
+    .uc-layout {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow: hidden;
+    }
+    .uc-context {
+      height: 36%;
+      border: 1px solid #E2E6EA;
+      border-radius: 6px;
+      padding: 4px 8px;
+      display: flex;
+      flex-direction: column;
+      background: #F8F9FA;
+    }
+    .uc-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1fr 1fr;
+      gap: 6px;
+      min-height: 0;
+    }
+    .uc-card {
+      border: 1px solid #E2E6EA;
+      border-radius: 6px;
+      padding: 4px 8px;
+      display: flex;
+      flex-direction: column;
+      background: #FFFFFF;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .uc-label {
+      font-size: 8.5pt;
+      font-weight: 600;
+      color: #059669;
+      margin-bottom: 2px;
+      border-bottom: 1px solid #ECFDF5;
+      padding-bottom: 2px;
+    }
+    .uc-card .diagram-box, .uc-context .diagram-box {
+      min-height: 0;
+    }
+    footer {
+      font-size: 8.5pt;
+      color: #6B7280;
+      border-top: 1px solid #E2E6EA;
+      padding-top: 4px;
+      margin-top: 6px;
+      display: flex;
+      justify-content: space-between;
+    }
+    @media print {
+      body { background: #FFFFFF; }
+      .sheet { margin: 0; border: none; border-radius: 0; width: 100%; height: 100%; }
+    }
+  </style>
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: 'base',
+      themeVariables: {
+        primaryColor: '#ECFDF5',
+        primaryBorderColor: '#059669',
+        primaryTextColor: '#1F2933',
+        lineColor: '#374151',
+        secondaryColor: '#F8F9FA',
+        tertiaryColor: '#FFFFFF',
+        fontSize: '12px'
+      },
+      flowchart: { curve: 'basis', nodeSpacing: 18, rankSpacing: 32 },
+      class: { useMaxWidth: true }
+    });
+  </script>
+</head>
+<body>
+  <section class="sheet">
+    <header>
+      <h1>1. Sơ đồ Use Case Tổng quan (Phương án 2: Bối cảnh + 4 Phân hệ) — eMarket</h1>
+      <span class="meta">Khổ A3 Ngang (420×297 mm) • Nhóm 1 – 69CS1 • Đầy đủ 34 UC</span>
+    </header>
+    <div class="uc-layout">
+      <div class="uc-context">
+        <div class="uc-label">Tầng 0 — Sơ đồ Bối cảnh Tổng quan & Liên thông 4 Phân hệ</div>
+        <div class="diagram-box">
+          <pre class="mermaid">
+flowchart LR
+    subgraph ACT_LEFT["Tác nhân"]
+        direction TB
+        guest["Khách vãng lai"]
+        member["Khách hàng thành viên"]
+        cashier["Thu ngân"]
+        shiftMgr["Quản lý ca / CH"]
+        staff["NV CH / Thủ kho"]
+        whMgr["Quản lý kho"]
+        catMgr["Quản lý danh mục"]
+        admin["Super Admin"]
+        pay["Sandbox VietQR / EFTPOS"]
+        cron["Cron Scheduler"]
+    end
+
+    subgraph SYS["Hệ thống eMarket"]
+        direction TB
+        E1["EPIC-01: POS & Ưu đãi (9 UC)"]
+        E2["EPIC-02: Gọi hàng & Kho (12 UC)"]
+        E3["EPIC-03: Danh mục & Backup (9 UC)"]
+        E4["EPIC-04: Kiosk & Hồ sơ KH (4 UC)"]
+    end
+
+    guest --> E4 & E1
+    member --> E1 & E4
+    cashier --> E1
+    shiftMgr --> E1 & E3
+    staff --> E2
+    whMgr --> E2
+    catMgr --> E3
+    admin --> E3 & E2
+    pay --> E1
+    cron --> E3 & E4
+
+    E3 -.->|"SP / Giá"| E1 & E2 & E4
+    E2 -.->|"FEFO"| E4
+    E1 -.->|"Trừ tồn"| E2
+    E4 -.->|"Hạng thẻ"| E1
+    E1 -.->|"Doanh số Quý"| E4
+          </pre>
+        </div>
+      </div>
+      <div class="uc-grid">
+        <div class="uc-card">
+          <div class="uc-label">Tầng 1a — EPIC-01: POS Web, Tính tiền & Ưu đãi (9 UC)</div>
+          <div class="diagram-box">
+            <pre class="mermaid">
+flowchart LR
+    g1["Khách vãng lai"]
+    m1["Thành viên"]
+    c1["Thu ngân"]
+    s1["Quản lý ca"]
+    p1["Sandbox"]
+    pos01(["POS-UC01: Mở/Đóng ca"])
+    pos02(["POS-UC02: Định danh HV"])
+    pos03(["POS-UC03: Đăng ký nhanh 5s"])
+    pos04(["POS-UC04: Quét SKU & Tier"])
+    pos05(["POS-UC05: Voucher & Điểm"])
+    pos06(["POS-UC06: Thanh toán"])
+    pos07(["POS-UC07: HĐ Web, FEFO, Điểm"])
+    pos08(["POS-UC08: Hủy/Xóa >500k PIN"])
+    pos09(["POS-UC09: Offline Sync"])
+    g1 --> pos04
+    m1 --> pos02
+    c1 --> pos01 & pos02 & pos03 & pos04 & pos05 & pos06 & pos07 & pos08 & pos09
+    s1 --> pos01 & pos08
+    p1 --> pos06
+            </pre>
+          </div>
+        </div>
+        <div class="uc-card">
+          <div class="uc-label">Tầng 1b — EPIC-02: Gọi hàng, Nhập/Xuất & Tồn kho (12 UC)</div>
+          <div class="diagram-box">
+            <pre class="mermaid">
+flowchart LR
+    st2["NV CH / Thủ kho"]
+    wm2["Quản lý kho"]
+    ad2["Admin"]
+    gh01(["GH-UC01: Lập gọi hàng"])
+    gh02(["GH-UC02: Duyệt gọi hàng"])
+    nk01(["NK-UC01: Lập nhập"])
+    nk02(["NK-UC02: Gửi duyệt"])
+    nk03(["NK-UC03: Duyệt nhập"])
+    nk04(["NK-UC04: RECEIVED"])
+    xk01(["XK-UC01: Lập xuất FEFO"])
+    xk02(["XK-UC02: Duyệt xuất"])
+    xk03(["XK-UC03: ISSUED"])
+    tk01(["TK-UC01: Ngưỡng & Cảnh báo"])
+    tk02(["TK-UC02: Điều chuyển kho"])
+    tk03(["TK-UC03: Danh mục kho"])
+    st2 --> gh01 & nk01 & nk02 & nk04 & xk01 & xk03 & tk02
+    wm2 --> gh02 & nk03 & xk02 & tk01 & tk02 & tk03
+    ad2 --> tk03
+            </pre>
+          </div>
+        </div>
+        <div class="uc-card">
+          <div class="uc-label">Tầng 1c — EPIC-03: Danh mục (SP, Ngành hàng) & Daily Backup (9 UC)</div>
+          <div class="diagram-box">
+            <pre class="mermaid">
+flowchart LR
+    cm3["QL danh mục (Kho TT)"]
+    bm3["QL Chi nhánh"]
+    ad3["Super Admin"]
+    cr3["Cron"]
+    dm01a(["DM-UC01a: Thêm thủ công"])
+    dm01b(["DM-UC01b: Import Excel"])
+    dm02(["DM-UC02: Xem DS & CT"])
+    dm03(["DM-UC03: Cập nhật OptLock"])
+    dm04(["DM-UC04: Xóa / INACTIVE"])
+    bk01(["BK-UC01: Cấu hình backup"])
+    bk02(["BK-UC02: Daily Backup SHA-256"])
+    bk03(["BK-UC03: Nhật ký backup"])
+    bk04(["BK-UC04: Restore"])
+    cm3 --> dm01a & dm01b & dm02 & dm03 & dm04
+    bm3 --> dm02
+    ad3 --> bk01 & bk02 & bk03 & bk04
+    cr3 --> bk02
+            </pre>
+          </div>
+        </div>
+        <div class="uc-card">
+          <div class="uc-label">Tầng 1d — EPIC-04: Kiosk Web & Hồ sơ Khách hàng (4 UC)</div>
+          <div class="diagram-box">
+            <pre class="mermaid">
+flowchart LR
+    g4["Khách vãng lai"]
+    m4["Thành viên"]
+    cr4["Cron"]
+    k01(["UC-01: Tra cứu Kiosk Web (No Login, 45s)"])
+    k02(["UC-02: Đăng ký, Hồ sơ & Cấp thẻ STANDARD"])
+    k03(["UC-03: Xét hạng cuối Quý (Batch Job)"])
+    k04(["UC-04: Thẻ điện tử & Lịch sử đơn (Portal)"])
+    g4 --> k01
+    m4 --> k02 & k04
+    cr4 --> k03
+            </pre>
+          </div>
+        </div>
+      </div>
+    </div>
+    <footer>
+      <span>Loại trừ: Công nợ, Kế toán kho/công nợ, Báo cáo thống kê/Xuất Excel-PDF, Tích/tiêu điểm & Thu ngân tại EPIC-04, Phần cứng POS/Kiosk chuyên dụng.</span>
+      <span>Trang 1/2 — In trực tiếp khổ A3 Landscape</span>
+    </footer>
+  </section>
+
+  <section class="sheet">
+    <header>
+      <h1>2. Sơ đồ Lớp Tổng quan (Unified Class Diagram) — 32 Bảng & 3 Design Patterns</h1>
+      <span class="meta">eMarketDB (29 bảng) + eMarketBackupDB (3 bảng) • Nguồn: schema.prisma & backup.prisma</span>
+    </header>
+    <div class="diagram-box">
+      <pre class="mermaid">
+classDiagram
+    direction LR
+
+    namespace Core_Auth {
+        class Warehouse {
+            +id: BigInt
+            +code: String
+            +type: WarehouseType
+        }
+        class Store {
+            +id: BigInt
+            +warehouseId: BigInt
+            +code: String
+        }
+        class UserAccount {
+            +id: BigInt
+            +role: UserRole
+            +managerPinHash: String
+            +verifyPin(pin)
+        }
+        class AuditLog {
+            +action: String
+            +entityName: String
+            +reason: String
+        }
+    }
+
+    namespace EPIC03_Catalog_Backup {
+        class Category {
+            +code: String
+            +version: Int
+        }
+        class Product {
+            +sku: String
+            +unitCost: Decimal
+            +retailPrice: Decimal
+            +version: Int
+        }
+        class ProductBarcode {
+            +barcode: String
+            +isPrimary: Boolean
+        }
+        class Supplier {
+            +code: String
+        }
+        class BackupConfig {
+            +scheduleCron: String
+            +retentionDays: Int
+        }
+        class BackupFile {
+            +fileName: String
+            +sha256Hash: String
+            +status: BackupStatus
+        }
+        class BackupLog {
+            +action: BackupAction
+            +durationMs: Int
+        }
+    }
+
+    namespace EPIC01_POS {
+        class WorkShift {
+            +openingFloat: Decimal
+            +closingCash: Decimal
+            +status: ShiftStatus
+        }
+        class Order {
+            +orderCode: String
+            +offlineRef: String
+            +totalAmount: Decimal
+            +status: OrderStatus
+        }
+        class OrderItem {
+            +qty: Decimal
+            +unitPrice: Decimal
+            +pricingTier: String
+        }
+        class Payment {
+            +method: PaymentMethod
+            +amount: Decimal
+        }
+        class LoyaltyAccount {
+            +pointsBalance: Int
+        }
+        class Voucher {
+            +code: String
+            +discountValue: Decimal
+        }
+        class IPricingStrategy {
+            &lt;&lt;interface&gt;&gt;
+            +canApply()
+            +calculatePrice()
+        }
+        class PricingContextService
+    }
+
+    namespace EPIC02_Inventory {
+        class InventoryBalance {
+            +qtyOnHand: Decimal
+            +qtyReserved: Decimal
+            +qtyAvailable: Decimal
+        }
+        class InventoryPolicy {
+            +minThreshold: Decimal
+            +maxThreshold: Decimal
+            +nearExpiryDays: Int
+        }
+        class WarehouseSupplier
+        class ProductBatch {
+            +batchNo: String
+            +expiryDate: Date
+            +qtyRemaining: Decimal
+        }
+        class StockAlert {
+            +alertType: AlertType
+            +status: AlertStatus
+        }
+        class StoreReplenishmentRequest {
+            +status: DocStatus
+        }
+        class StoreReplenishmentItem
+        class GoodsReceipt {
+            +status: DocStatus
+        }
+        class GoodsReceiptItem
+        class GoodsIssue {
+            +status: DocStatus
+        }
+        class GoodsIssueItem
+        class StockTransfer {
+            +status: TransferStatus
+        }
+        class StockTransferItem
+        class StockAlertObserver {
+            &lt;&lt;observer&gt;&gt;
+            +handleStockChanged()
+        }
+    }
+
+    namespace EPIC04_Kiosk_Portal {
+        class CustomerTier {
+            +code: TierCode
+            +minSpend: Decimal
+        }
+        class Customer {
+            +phone: String
+            +cardCode: String
+            +quarterSpend: Decimal
+        }
+        class KioskProductDTO {
+            &lt;&lt;DTO&gt;&gt;
+            +sku: String
+            +retailPrice: Decimal
+            +nearestExpiryDate: Date
+        }
+        class KioskStoreDTO {
+            &lt;&lt;DTO&gt;&gt;
+            +code: String
+        }
+        class ILoyaltyStrategy {
+            &lt;&lt;interface&gt;&gt;
+            +matches()
+            +evaluate()
+        }
+        class LoyaltyContextService
+    }
+
+    Store "1" -- "1" Warehouse
+    Store "1" -- "0..*" UserAccount
+    UserAccount "1" -- "0..*" AuditLog
+    Category "1" -- "0..*" Product
+    Product "1" -- "0..*" ProductBarcode
+    BackupFile "0..1" -- "0..*" BackupLog
+    WorkShift "1" -- "0..*" Order
+    Order "1" *-- "1..*" OrderItem
+    Order "1" *-- "0..*" Payment
+    Voucher "0..1" -- "0..*" Order
+    Customer "0..1" -- "0..*" Order
+    Customer "1" -- "0..1" LoyaltyAccount
+    PricingContextService o--> IPricingStrategy
+    Order ..> PricingContextService
+    Warehouse "1" -- "0..*" InventoryBalance
+    Product "1" -- "0..*" InventoryBalance
+    Warehouse "1" -- "0..*" InventoryPolicy
+    Warehouse "1" -- "0..*" WarehouseSupplier
+    Supplier "1" -- "0..*" WarehouseSupplier
+    Warehouse "1" -- "0..*" ProductBatch
+    Product "1" -- "0..*" ProductBatch
+    StoreReplenishmentRequest "1" *-- "1..*" StoreReplenishmentItem
+    GoodsReceipt "1" *-- "1..*" GoodsReceiptItem
+    GoodsIssue "1" *-- "1..*" GoodsIssueItem
+    StockTransfer "1" *-- "1..*" StockTransferItem
+    StockAlertObserver ..> StockAlert
+    StockAlertObserver ..> InventoryPolicy
+    InventoryBalance ..> StockAlertObserver
+    CustomerTier "1" -- "0..*" Customer
+    LoyaltyContextService o--> ILoyaltyStrategy
+    LoyaltyContextService ..> Customer
+    Product ..> KioskProductDTO
+    ProductBatch ..> KioskProductDTO
+    Store ..> KioskStoreDTO
+      </pre>
+    </div>
+    <footer>
+      <span>Design Patterns: IPricingStrategy (Tier 3→2→1), ILoyaltyStrategy (STANDARD/ELITE/VIP), StockAlertObserver (stock.changed → Socket.IO).</span>
+      <span>Trang 2/2 — In trực tiếp khổ A3 Landscape</span>
+    </footer>
+  </section>
+</body>
+</html>

@@ -1,0 +1,216 @@
+@startuml
+title TK-UC03: Quản lý danh mục kho (CRUD warehouses ánh xạ 1-1 stores)
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quản lý kho / Admin\n(WarehouseManager / SystemAdmin / SuperAdmin)" as admin
+boundary "WarehouseCatalogUI\n(BaseCrudLayout - 20 dòng/trang)" as ui
+control "WarehouseController\n(/api/v1/inventory/warehouses)" as ctrl
+control "WarehouseService" as svc
+entity "warehouses" as whDB
+entity "stores" as storeDB
+entity "inventory_balances" as balDB
+entity "goods_receipts" as grDB
+entity "goods_issues" as giDB
+entity "stock_transfers" as tfDB
+entity "audit_logs" as auditDB
+
+group Xem danh sách kho hàng (phân trang BaseCrudLayout)
+    admin -> ui : Mở màn hình Danh mục kho hàng
+    activate ui
+    ui -> ctrl : GET /api/v1/inventory/warehouses?page=1&limit=20&keyword=
+    activate ctrl
+    ctrl -> svc : listWarehouses(query)
+    activate svc
+    svc -> whDB : SELECT warehouses LEFT JOIN stores ON stores.warehouse_id = warehouses.id
+    activate whDB
+    whDB --> svc : Danh sách kho + cửa hàng ánh xạ 1-1
+    deactivate whDB
+    svc --> ctrl : PagedResult<WarehouseDTO>
+    deactivate svc
+    ctrl --> ui : 200 OK
+    deactivate ctrl
+    ui --> admin : Hiển thị bảng kho (CENTRAL / STORE, status ACTIVE / INACTIVE)
+    deactivate ui
+end
+
+group Thêm mới kho (kèm ánh xạ 1-1 stores nếu warehouse_type == STORE)
+    admin -> ui : Nhấn "Thêm kho mới" & nhập code, name, address, warehouse_type,\nstore_code (nếu loại STORE), manager_id
+    activate ui
+    ui -> ctrl : POST /api/v1/inventory/warehouses
+    activate ctrl
+    ctrl -> svc : createWarehouse(dto, currentUser)
+    activate svc
+
+    svc -> whDB : SELECT id FROM warehouses WHERE code = dto.code
+    activate whDB
+    whDB --> svc : existing (hoặc null)
+    deactivate whDB
+
+    alt Mã kho đã tồn tại (trùng code UNIQUE)
+        svc --> ctrl : Throw ConflictException (MS06: Mã kho đã tồn tại trong hệ thống)
+        ctrl --> ui : 409 Conflict
+        ui --> admin : Hiển thị lỗi trùng mã kho
+    else Mã kho duy nhất
+        group BEGIN $transaction
+            svc -> whDB : INSERT warehouses\n(code, name, address, warehouse_type, manager_id, status = 'ACTIVE')
+            activate whDB
+            whDB --> svc : warehouse_id
+            deactivate whDB
+
+            opt warehouse_type == 'STORE' (ánh xạ 1-1 với bảng stores)
+                svc -> storeDB : INSERT stores\n(store_code, name, address, phone, warehouse_id UNIQUE, status = 'ACTIVE')
+                activate storeDB
+                storeDB --> svc : store_id
+                deactivate storeDB
+            end
+
+            svc -> auditDB : INSERT audit_logs (action = 'CREATE_WAREHOUSE', target_id = warehouse_id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+            svc -> svc : COMMIT $transaction
+        end
+
+        svc --> ctrl : WarehouseDTO (status = 'ACTIVE')
+        ctrl --> ui : 201 Created
+        ui --> admin : Hiển thị tạo kho mới thành công (MS02)
+    end
+    deactivate svc
+    deactivate ctrl
+    deactivate ui
+end
+
+group Cập nhật thông tin kho (KHÔNG cho phép sửa code)
+    admin -> ui : Chọn kho & chỉnh sửa name, address, phone, manager_id
+    activate ui
+    ui -> ctrl : PUT /api/v1/inventory/warehouses/:id
+    activate ctrl
+    ctrl -> svc : updateWarehouse(id, dto, currentUser)
+    activate svc
+    svc -> whDB : SELECT * FROM warehouses WHERE id = :id
+    activate whDB
+    whDB --> svc : warehouse
+    deactivate whDB
+
+    alt Kho không tồn tại hoặc cố tình thay đổi mã code
+        svc --> ctrl : Throw BadRequestException (MS04: Không được phép thay đổi mã kho)
+        ctrl --> ui : 400 Bad Request
+        ui --> admin : Hiển thị lỗi cập nhật
+    else Hợp lệ
+        group BEGIN $transaction
+            svc -> whDB : UPDATE warehouses SET name, address, manager_id, updated_at = NOW
+            activate whDB
+            whDB --> svc : OK
+            deactivate whDB
+
+            opt Kho loại STORE có ánh xạ stores
+                svc -> storeDB : UPDATE stores SET name, address, phone, updated_at = NOW\nWHERE warehouse_id = :id
+                activate storeDB
+                storeDB --> svc : OK
+                deactivate storeDB
+            end
+
+            svc -> auditDB : INSERT audit_logs (action = 'UPDATE_WAREHOUSE', target_id = id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+            svc -> svc : COMMIT $transaction
+        end
+
+        svc --> ctrl : WarehouseDTO
+        ctrl --> ui : 200 OK
+        ui --> admin : Xác nhận cập nhật thông tin kho thành công (MS02)
+    end
+    deactivate svc
+    deactivate ctrl
+    deactivate ui
+end
+
+group Xóa / Ngừng hoạt động kho (chặn xóa vật lý nếu còn tồn kho hoặc giao dịch)
+    admin -> ui : Chọn "Xóa / Ngừng hoạt động" kho :id
+    activate ui
+    ui -> ctrl : DELETE /api/v1/inventory/warehouses/:id
+    activate ctrl
+    ctrl -> svc : deleteOrDeactivateWarehouse(id, currentUser)
+    activate svc
+
+    svc -> balDB : Kiểm tra SUM(quantity_on_hand) > 0 tại kho :id
+    activate balDB
+    balDB --> svc : hasStock
+    deactivate balDB
+
+    svc -> grDB : Kiểm tra phát sinh goods_receipts tại kho :id
+    activate grDB
+    grDB --> svc : hasReceipts
+    deactivate grDB
+
+    svc -> giDB : Kiểm tra phát sinh goods_issues tại kho :id
+    activate giDB
+    giDB --> svc : hasIssues
+    deactivate giDB
+
+    svc -> tfDB : Kiểm tra phát sinh stock_transfers liên quan kho :id
+    activate tfDB
+    tfDB --> svc : hasTransfers
+    deactivate tfDB
+
+    alt Còn tồn kho (> 0) hoặc đã có giao dịch nhập/xuất/điều chuyển
+        group BEGIN $transaction
+            svc -> whDB : UPDATE warehouses SET status = 'INACTIVE', updated_at = NOW
+            activate whDB
+            whDB --> svc : Đã chuyển INACTIVE (không xóa vật lý)
+            deactivate whDB
+
+            opt Kho loại STORE có bản ghi stores ánh xạ 1-1
+                svc -> storeDB : UPDATE stores SET status = 'INACTIVE', updated_at = NOW\nWHERE warehouse_id = :id
+                activate storeDB
+                storeDB --> svc : Đã đồng bộ INACTIVE
+                deactivate storeDB
+            end
+
+            svc -> auditDB : INSERT audit_logs (action = 'DEACTIVATE_WAREHOUSE', target_id = id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+            svc -> svc : COMMIT $transaction
+        end
+
+        svc --> ctrl : Result (mode = 'DEACTIVATED', status = 'INACTIVE')
+        ctrl --> ui : 200 OK
+        ui --> admin : Chặn xóa vật lý (còn tồn/giao dịch) — đã chuyển sang Ngừng hoạt động (INACTIVE)
+    else Không còn tồn kho và chưa từng phát sinh giao dịch
+        group BEGIN $transaction
+            opt Có bản ghi stores rỗng
+                svc -> storeDB : DELETE FROM stores WHERE warehouse_id = :id
+                activate storeDB
+                storeDB --> svc : OK
+                deactivate storeDB
+            end
+
+            svc -> whDB : DELETE FROM warehouses WHERE id = :id
+            activate whDB
+            whDB --> svc : Đã xóa vật lý
+            deactivate whDB
+
+            svc -> auditDB : INSERT audit_logs (action = 'DELETE_WAREHOUSE', target_id = id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+            svc -> svc : COMMIT $transaction
+        end
+
+        svc --> ctrl : Result (mode = 'DELETED')
+        ctrl --> ui : 200 OK
+        ui --> admin : Xác nhận xóa kho thành công (MS02)
+    end
+    deactivate svc
+    deactivate ctrl
+    deactivate ui
+end
+
+@enduml

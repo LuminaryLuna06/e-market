@@ -1,0 +1,157 @@
+@startuml
+title EPIC-04 | UC-04: Tra cứu thông tin thẻ & lịch sử mua sắm trên Cổng Web Khách hàng
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Khách hàng thành viên" as member
+boundary "CustomerPortalUI\n(/portal - Web)" as portalUI
+control "PortalAuthController" as authCtrl
+control "PortalAuthService" as authSvc
+control "PortalProfileController" as profileCtrl
+control "PortalOrderController" as orderCtrl
+control "CustomerPortalService" as portalSvc
+entity "SQL Server (eMarketDB)\n[customers, customer_tiers]" as custDb
+entity "SQL Server (eMarketDB)\n[orders, order_items, stores]" as orderDb
+
+note over portalUI
+  Phạm vi EPIC-04: Chỉ đọc lịch sử hóa đơn COMPLETED
+  đồng bộ từ EPIC-01 (POS). Không có tác nhân Thu ngân,
+  không xử lý tích/tiêu điểm hay Voucher tại đây.
+end note
+
+member -> portalUI : Mở /portal, nhập SĐT + mật khẩu (hoặc chọn đăng nhập OTP)
+activate portalUI
+portalUI -> authCtrl : POST /api/v1/portal/auth/login
+activate authCtrl
+authCtrl -> authSvc : authenticate(phone, credential)
+activate authSvc
+authSvc -> custDb : SELECT customer_id, password_hash, failed_login_attempts,\nlocked_until, status FROM customers WHERE phone = @phone
+activate custDb
+custDb --> authSvc : Kết quả truy vấn tài khoản
+deactivate custDb
+
+alt Tài khoản không tồn tại
+  authSvc --> authCtrl : Lỗi đăng nhập
+  deactivate authSvc
+  authCtrl --> portalUI : HTTP 401 Unauthorized
+  deactivate authCtrl
+  portalUI --> member : Hiển thị "Số điện thoại hoặc mật khẩu không đúng"
+else Tài khoản đang bị khóa tạm thời (locked_until > NOW)
+  authSvc --> authCtrl : Tài khoản bị khóa tạm thời (15 phút)
+  deactivate authSvc
+  authCtrl --> portalUI : HTTP 423 Locked
+  deactivate authCtrl
+  portalUI --> member : Thông báo tài khoản tạm khóa 15 phút, vui lòng thử lại sau
+else Kiểm tra thông tin xác thực (mật khẩu / OTP)
+  authSvc -> authSvc : Đối chiếu mật khẩu (bcrypt) hoặc mã OTP
+
+  alt Xác thực thất bại (sai mật khẩu)
+    authSvc -> custDb : UPDATE customers SET failed_login_attempts = failed_login_attempts + 1\nWHERE customer_id = @id
+    activate custDb
+    custDb --> authSvc : Số lần sai hiện tại
+    deactivate custDb
+
+    alt Sai mật khẩu > 5 lần liên tiếp
+      authSvc -> custDb : UPDATE customers SET locked_until = DATEADD(MINUTE, 15, GETDATE())\nWHERE customer_id = @id
+      activate custDb
+      custDb --> authSvc : Đã khóa tài khoản 15 phút
+      deactivate custDb
+      authSvc --> authCtrl : Tài khoản bị khóa tạm 15 phút
+      deactivate authSvc
+      authCtrl --> portalUI : HTTP 423 Locked
+      deactivate authCtrl
+      portalUI --> member : Thông báo sai quá 5 lần, tài khoản bị khóa trong 15 phút
+    else Chưa vượt quá 5 lần sai
+      authSvc --> authCtrl : Sai mật khẩu
+      deactivate authSvc
+      authCtrl --> portalUI : HTTP 401 Unauthorized
+      deactivate authCtrl
+      portalUI --> member : Hiển thị "Sai mật khẩu" & nhắc số lần thử còn lại
+    end
+  else Xác thực thành công
+    authSvc -> custDb : UPDATE customers SET failed_login_attempts = 0,\nlocked_until = NULL WHERE customer_id = @id
+    activate custDb
+    custDb --> authSvc : Đã reset bộ đếm lỗi
+    deactivate custDb
+
+    authSvc -> authSvc : Tạo JWT Access Token (role = Customer, customerId)
+    authSvc --> authCtrl : { accessToken, expiresIn }
+    deactivate authSvc
+    authCtrl --> portalUI : HTTP 200 OK (lưu token phiên an toàn)
+    deactivate authCtrl
+
+    portalUI -> profileCtrl : GET /api/v1/portal/profile (Authorization: Bearer JWT)
+    activate profileCtrl
+    profileCtrl -> portalSvc : getCardAndTierProgress(customerId)
+    activate portalSvc
+    portalSvc -> custDb : SELECT customers JOIN customer_tiers\n(card_code, card_issued_date, tier_code, quarter_spend, ngưỡng hạng kế tiếp)
+    activate custDb
+    custDb --> portalSvc : Hồ sơ thẻ & hạng hiện tại
+    deactivate custDb
+    portalSvc --> profileCtrl : DTO thẻ điện tử (ẩn password_hash) & % tiến trình Quý
+    deactivate portalSvc
+    profileCtrl --> portalUI : HTTP 200 OK
+    deactivate profileCtrl
+    portalUI --> member : Hiển thị thẻ điện tử (QR/Barcode), hạng hiện tại\n(STANDARD/ELITE/VIP) & thanh tiến trình chi tiêu Quý
+
+    member -> portalUI : Chọn tab "Lịch sử mua sắm" (trang 1, 10 đơn/trang)
+    portalUI -> orderCtrl : GET /api/v1/portal/orders?page=1&limit=10 (Bearer JWT)
+    activate orderCtrl
+    orderCtrl -> portalSvc : getCompletedOrders(customerId, page, limit)
+    activate portalSvc
+    portalSvc -> orderDb : SELECT orders JOIN stores WHERE customer_id = @id\nAND status = 'COMPLETED' ORDER BY created_at DESC OFFSET/FETCH
+    activate orderDb
+
+    alt Hội viên chưa có hóa đơn COMPLETED nào
+      orderDb --> portalSvc : Danh sách rỗng (total = 0)
+      deactivate orderDb
+      portalSvc --> orderCtrl : { items: [], total: 0 }
+      deactivate portalSvc
+      orderCtrl --> portalUI : HTTP 200 OK
+      deactivate orderCtrl
+      portalUI --> member : Hiển thị trạng thái "Chưa có lịch sử mua sắm"
+    else Có hóa đơn đã hoàn tất
+      orderDb --> portalSvc : Danh sách hóa đơn COMPLETED & tổng số bản ghi
+      deactivate orderDb
+      portalSvc --> orderCtrl : { items, total, page, limit }
+      deactivate portalSvc
+      orderCtrl --> portalUI : HTTP 200 OK
+      deactivate orderCtrl
+      portalUI --> member : Hiển thị danh sách hóa đơn (mã đơn, chi nhánh, ngày mua, tổng tiền)
+
+      opt Hội viên chọn xem chi tiết 1 hóa đơn
+        member -> portalUI : Nhấn chọn một hóa đơn (orderId)
+        portalUI -> orderCtrl : GET /api/v1/portal/orders/{orderId} (Bearer JWT)
+        activate orderCtrl
+        orderCtrl -> portalSvc : getOrderDetail(customerId, orderId)
+        activate portalSvc
+        portalSvc -> orderDb : SELECT orders JOIN order_items WHERE order_id = @orderId\nAND customer_id = @customerId AND status = 'COMPLETED'
+        activate orderDb
+
+        alt Hóa đơn không tồn tại hoặc không thuộc hội viên này
+          orderDb --> portalSvc : null
+          deactivate orderDb
+          portalSvc --> orderCtrl : Không tìm thấy / Không có quyền truy cập
+          deactivate portalSvc
+          orderCtrl --> portalUI : HTTP 404 Not Found
+          deactivate orderCtrl
+          portalUI --> member : Hiển thị thông báo không tìm thấy hóa đơn
+        else Hóa đơn hợp lệ
+          orderDb --> portalSvc : Chi tiết từng dòng hàng (snapshot unit_price, applied_tier, quantity, vat_rate)
+          deactivate orderDb
+          portalSvc --> orderCtrl : DTO chi tiết hóa đơn (chỉ đọc)
+          deactivate portalSvc
+          orderCtrl --> portalUI : HTTP 200 OK
+          deactivate orderCtrl
+          portalUI --> member : Hiển thị chi tiết hóa đơn đã mua (đồng bộ từ EPIC-01)
+        end
+      end
+    end
+  end
+end
+
+deactivate portalUI
+@enduml

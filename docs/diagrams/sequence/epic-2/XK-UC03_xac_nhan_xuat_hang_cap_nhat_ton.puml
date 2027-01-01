@@ -1,0 +1,159 @@
+@startuml
+title XK-UC03 (XK-UC-3): Xác nhận xuất hàng thực tế & Cập nhật tồn kho (ISSUED + FEFO + UPDLOCK + Chống âm kho)
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Thủ kho\n(WarehouseStaff)" as staff
+actor "Quản lý kho\n(WarehouseManager)" as mgr
+boundary "GoodsIssueDispatchUI\n(Web Màn hình Xác nhận xuất hàng)" as ui
+boundary "AlertNotificationUI\n(Socket.IO Toast / Bell)" as notifyUI
+control "GoodsIssueController\n(/api/v1/inventory/issues/:id/issue)" as ctrl
+control "GoodsIssueService" as svc
+control "EventEmitter\n(@nestjs/event-emitter)" as emitter
+control "StockAlertObserver" as observer
+control "AlertsGateway\n(Socket.IO)" as ws
+entity "goods_issues" as giDB
+entity "goods_issue_items" as giiDB
+entity "inventory_balances" as balDB
+entity "product_batches" as batchDB
+entity "inventory_policies" as polDB
+entity "stock_alerts" as alertDB
+entity "audit_logs" as auditDB
+
+staff -> ui : Mở phiếu xuất kho APPROVED & đối chiếu hàng xuất thực tế
+activate ui
+staff -> ui : Nhấn "Xác nhận xuất hàng thực tế (ISSUED)"
+
+ui -> ctrl : POST /api/v1/inventory/issues/:id/issue
+activate ctrl
+ctrl -> svc : confirmIssueDispatched(id, currentUser)
+activate svc
+
+group BEGIN $transaction (SQL Server ACID)
+    svc -> giDB : SELECT * FROM goods_issues WITH (UPDLOCK, ROWLOCK)\nWHERE id = :id
+    activate giDB
+    giDB --> svc : issue (status, warehouse_id, dest_warehouse_id, issue_type, created_by, approved_by)
+    deactivate giDB
+
+    alt Phiếu != APPROVED (hoặc đã ISSUED / bị khóa bất biến)
+        svc -> svc : ROLLBACK $transaction
+        svc --> ctrl : Throw ConflictException\n(MS05: Phiếu xuất chưa được duyệt hoặc đã hoàn tất)
+        ctrl --> ui : 409 Conflict
+        ui --> staff : Hiển thị lỗi không thể xuất hàng cho phiếu này
+    else Phiếu hợp lệ (status == APPROVED)
+        svc -> giiDB : SELECT * FROM goods_issue_items WHERE issue_id = :id
+        activate giiDB
+        giiDB --> svc : items[] (product_id, qty_issued)
+        deactivate giiDB
+
+        loop Từng mặt hàng trong items[]
+            svc -> balDB : SELECT id, quantity_on_hand, quantity_reserved, quantity_available\nFROM inventory_balances WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id = issue.warehouse_id AND product_id = item.product_id
+            activate balDB
+            balDB --> svc : Bản ghi tồn kho nguồn đã khóa dòng
+            deactivate balDB
+
+            svc -> batchDB : SELECT batch_id, batch_no, expiry_date, qty_remaining\nFROM product_batches WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id = issue.warehouse_id AND product_id = item.product_id AND qty_remaining > 0\nORDER BY expiry_date ASC, batch_id ASC (FEFO)
+            activate batchDB
+            batchDB --> svc : Danh sách lô còn tồn đã khóa dòng theo FEFO
+            deactivate batchDB
+
+            alt CHỐNG ÂM KHO: quantity_on_hand < qty_issued HOẶC tổng qty_remaining < qty_issued
+                svc -> svc : ROLLBACK $transaction (hủy toàn bộ thay đổi)
+                svc --> ctrl : Throw UnprocessableEntityException\n(MS08: Không đủ tồn kho thực tế — chặn xuất âm kho tuyệt đối)
+                ctrl --> ui : 422 Unprocessable Entity
+                ui --> staff : Cảnh báo thiếu tồn kho thực tế, giao dịch đã được rollback
+            else Đủ tồn kho — Trừ theo FEFO
+                loop Phân bổ trừ lần lượt từ lô hết hạn sớm nhất (FEFO)
+                    svc -> batchDB : UPDATE product_batches\nSET qty_remaining -= takeQty, updated_at = NOW
+                    activate batchDB
+                    batchDB --> svc : Đã trừ tồn lô FEFO
+                    deactivate batchDB
+
+                    svc -> giiDB : Cập nhật/lưu batch_no, expiry_date thực xuất\ncho dòng goods_issue_items
+                    activate giiDB
+                    giiDB --> svc : OK
+                    deactivate giiDB
+                end
+
+                svc -> balDB : UPDATE inventory_balances (kho nguồn)\nSET quantity_on_hand -= qty_issued,\nquantity_reserved = MAX(0, quantity_reserved - reservedUsed),\nquantity_available = (quantity_on_hand - qty_issued) - new_reserved
+                activate balDB
+                balDB --> svc : Đã trừ tồn kho nguồn
+                deactivate balDB
+
+                opt Điều chuyển nội bộ (issue_type == 'INTERNAL_TRANSFER' && dest_warehouse_id != null)
+                    svc -> batchDB : UPSERT product_batches tại kho nhận (dest_warehouse_id)\n(+takeQty, giữ nguyên batch_no & expiry_date)
+                    activate batchDB
+                    batchDB --> svc : Đã cộng lô kho nhận
+                    deactivate batchDB
+
+                    svc -> balDB : SELECT ... FROM inventory_balances WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id = dest_warehouse_id AND product_id = item.product_id
+                    activate balDB
+                    balDB --> svc : Bản ghi tồn kho nhận (hoặc null)
+                    deactivate balDB
+
+                    svc -> balDB : UPSERT inventory_balances (kho nhận)\nSET quantity_on_hand += qty_issued,\nquantity_available = quantity_on_hand - quantity_reserved
+                    activate balDB
+                    balDB --> svc : Đã cộng tồn kho nhận
+                    deactivate balDB
+                end
+            end
+        end
+
+        svc -> giDB : UPDATE goods_issues\nSET status = 'ISSUED', issued_by = currentUser.id, issued_at = NOW,\nis_locked = 1 (append-only, cấm UPDATE/DELETE)
+        activate giDB
+        giDB --> svc : Đã khóa phiếu bất biến
+        deactivate giDB
+
+        svc -> auditDB : INSERT audit_logs (action = 'ISSUE_GOODS_COMPLETED', target_id = id)
+        activate auditDB
+        auditDB --> svc : OK
+        deactivate auditDB
+
+        svc -> svc : COMMIT $transaction
+    end
+end
+
+loop Từng (warehouse_id, product_id) thay đổi tồn (nguồn & đích nếu chuyển nội bộ)
+    svc -> emitter : emit('stock.changed', {warehouseId, productId, triggeredBy: 'ISSUE'})
+    activate emitter
+    emitter -> observer : handleStockChanged(payload)
+    activate observer
+    observer -> balDB : SELECT quantity_available
+    activate balDB
+    balDB --> observer : quantity_available
+    deactivate balDB
+    observer -> polDB : SELECT min_qty, max_qty, near_expiry_days
+    activate polDB
+    polDB --> observer : policy
+    deactivate polDB
+    observer -> alertDB : Upsert/Resolve stock_alerts\n(OUT_OF_STOCK / LOW_STOCK / OVER_STOCK / NEAR_EXPIRY)
+    activate alertDB
+    alertDB --> observer : alertsUpdated[]
+    deactivate alertDB
+
+    opt Phát sinh cảnh báo mới (OUT_OF_STOCK / LOW_STOCK / NEAR_EXPIRY)
+        observer -> ws : emit('stock:alert', alertPayload)
+        activate ws
+        ws -> notifyUI : Đẩy cảnh báo thời gian thực Socket.IO
+        activate notifyUI
+        notifyUI --> mgr : Hiển thị cảnh báo tồn kho thời gian thực
+        notifyUI --> staff : Hiển thị cảnh báo để lập đề xuất bổ sung
+        deactivate notifyUI
+        deactivate ws
+    end
+    deactivate observer
+    deactivate emitter
+end
+
+svc --> ctrl : GoodsIssueDTO (status = 'ISSUED', is_locked = true)
+deactivate svc
+ctrl --> ui : 200 OK
+deactivate ctrl
+ui --> staff : Xác nhận xuất hàng thành công, tồn kho đã cập nhật & khóa phiếu bất biến (MS02)
+
+deactivate ui
+@enduml

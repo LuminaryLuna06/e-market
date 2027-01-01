@@ -1,0 +1,92 @@
+@startuml
+title NK-UC02 (UC-3): Gửi phiếu nhập kho chờ duyệt (DRAFT -> PENDING_APPROVAL)
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Thủ kho\n(WarehouseStaff)" as staff
+actor "Quản lý kho\n(WarehouseManager)" as mgr
+boundary "GoodsReceiptUI\n(Web Chi tiết phiếu nhập)" as ui
+boundary "AlertNotificationUI\n(Socket.IO Toast / Bell)" as notifyUI
+control "GoodsReceiptController\n(/api/v1/inventory/receipts/:id/submit)" as ctrl
+control "GoodsReceiptService" as svc
+control "AlertsGateway\n(Socket.IO)" as ws
+entity "goods_receipts" as grDB
+entity "goods_receipt_items" as griDB
+entity "audit_logs" as auditDB
+
+staff -> ui : Mở phiếu nhập kho ở trạng thái DRAFT
+activate ui
+staff -> ui : Kiểm tra lại số lô, HSD, số lượng, NCC\nvà nhấn "Gửi chờ duyệt"
+
+ui -> ctrl : POST /api/v1/inventory/receipts/:id/submit
+activate ctrl
+ctrl -> svc : submitForApproval(id, currentUser)
+activate svc
+
+svc -> grDB : SELECT goods_receipts WHERE id = :id
+activate grDB
+grDB --> svc : receipt (status, created_by, supplier_id, warehouse_id)
+deactivate grDB
+
+alt Không tìm thấy phiếu nhập
+    svc --> ctrl : Throw NotFoundException (MS04)
+    ctrl --> ui : 404 Not Found
+    ui --> staff : Hiển thị lỗi không tìm thấy phiếu
+else Người gửi không phải người lập hoặc phiếu != DRAFT
+    svc --> ctrl : Throw ConflictException / ForbiddenException\n(MS05: Chỉ gửi duyệt phiếu DRAFT của mình)
+    ctrl --> ui : 409 Conflict
+    ui --> staff : Hiển thị thông báo không thể gửi duyệt phiếu này
+else Kiểm tra chi tiết dòng hàng trước khi gửi duyệt
+    svc -> griDB : SELECT * FROM goods_receipt_items WHERE receipt_id = :id
+    activate griDB
+    griDB --> svc : Danh sách dòng hàng
+    deactivate griDB
+
+    alt Thiếu dòng hàng hoặc thông tin không hợp lệ\n(qty_ordered <= 0, thiếu batch_no, HSD <= hôm nay)
+        svc --> ctrl : Throw BadRequestException\n(MS01: Dòng nhập kho chưa đầy đủ hoặc HSD không hợp lệ)
+        ctrl --> ui : 400 Bad Request
+        ui --> staff : Hiển thị danh sách dòng lỗi để Thủ kho chỉnh sửa
+    else Tất cả thông tin hợp lệ
+        group BEGIN $transaction
+            svc -> grDB : UPDATE goods_receipts\nSET status = 'PENDING_APPROVAL', submitted_at = NOW
+            activate grDB
+            grDB --> svc : Đã cập nhật trạng thái
+            deactivate grDB
+
+            svc -> auditDB : INSERT audit_logs\n(action = 'SUBMIT_RECEIPT', target_entity = 'GoodsReceipt', target_id = id, actor_id = currentUser.id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+
+            svc -> svc : COMMIT $transaction
+        end
+
+        note right of grDB
+            Khi chuyển PENDING_APPROVAL:
+            tạm khóa chỉnh sửa dòng hàng cho đến khi
+            Quản lý kho APPROVED hoặc REJECTED.
+            Chưa cộng tồn kho.
+        end note
+
+        svc -> ws : emit('receipt:pending_approval', {receiptId, receiptCode, warehouseId})
+        activate ws
+        ws -> notifyUI : Đẩy thông báo có phiếu nhập mới chờ duyệt 4 mắt
+        activate notifyUI
+        notifyUI --> mgr : Hiển thị thông báo badge / toast chờ duyệt
+        deactivate notifyUI
+        deactivate ws
+
+        svc --> ctrl : GoodsReceiptDTO (status = 'PENDING_APPROVAL')
+        ctrl --> ui : 200 OK
+        ui --> staff : Hiển thị xác nhận đã gửi duyệt 4 mắt (MS02)
+    end
+end
+deactivate svc
+deactivate ctrl
+
+deactivate ui
+@enduml

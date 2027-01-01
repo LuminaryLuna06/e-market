@@ -1,0 +1,132 @@
+@startuml
+title NK-UC03 (UC-2): Kiểm tra và duyệt / từ chối phiếu nhập kho (Nguyên tắc 4 mắt)
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quản lý kho\n(WarehouseManager)" as mgr
+actor "Thủ kho\n(Người lập phiếu)" as staff
+boundary "GoodsReceiptApprovalUI\n(Web Màn hình Duyệt phiếu nhập)" as ui
+boundary "AlertNotificationUI\n(Socket.IO Toast / Bell)" as notifyUI
+control "GoodsReceiptController\n(/api/v1/inventory/receipts/:id/approve)" as ctrl
+control "GoodsReceiptService" as svc
+control "AlertsGateway\n(Socket.IO)" as ws
+entity "goods_receipts" as grDB
+entity "goods_receipt_items" as griDB
+entity "warehouse_suppliers" as wsDB
+entity "audit_logs" as auditDB
+
+mgr -> ui : Mở chi tiết phiếu nhập PENDING_APPROVAL
+activate ui
+ui -> ctrl : GET /api/v1/inventory/receipts/:id
+activate ctrl
+ctrl -> svc : getReceiptDetail(id)
+activate svc
+svc -> grDB : SELECT goods_receipts WHERE id = :id
+activate grDB
+grDB --> svc : Thông tin phiếu nhập
+deactivate grDB
+svc -> griDB : SELECT * FROM goods_receipt_items WHERE receipt_id = :id
+activate griDB
+griDB --> svc : Danh sách sản phẩm, số lô, HSD, qty_ordered, unit_cost
+deactivate griDB
+svc -> wsDB : SELECT thông tin liên kết kho - NCC (lead_time_days)
+activate wsDB
+wsDB --> svc : Thông tin NCC của kho
+deactivate wsDB
+svc --> ctrl : GoodsReceiptDetailDTO
+deactivate svc
+ctrl --> ui : 200 OK
+deactivate ctrl
+ui --> mgr : Hiển thị chi tiết phiếu để đối soát NCC, giá nhập, lô & HSD
+
+mgr -> ui : Chọn "Phê duyệt (APPROVED)" hoặc "Từ chối (REJECTED)" kèm lý do
+ui -> ctrl : POST /api/v1/inventory/receipts/:id/approve\n{decision: 'APPROVED' | 'REJECTED', reject_reason}
+activate ctrl
+ctrl -> svc : approveOrRejectReceipt(id, dto, currentUser)
+activate svc
+
+svc -> grDB : SELECT goods_receipts WHERE id = :id
+activate grDB
+grDB --> svc : receipt (status, created_by)
+deactivate grDB
+
+alt Phiếu không ở trạng thái PENDING_APPROVAL
+    svc --> ctrl : Throw ConflictException (MS05: Phiếu không ở trạng thái chờ duyệt)
+    ctrl --> ui : 409 Conflict
+    ui --> mgr : Hiển thị thông báo trạng thái phiếu không hợp lệ
+else Vi phạm nguyên tắc 4 mắt (receipt.created_by == currentUser.id)
+    svc --> ctrl : Throw ForbiddenException\n(MS03: Người duyệt phải khác người lập phiếu - 4 mắt)
+    ctrl --> ui : 403 Forbidden
+    ui --> mgr : Hiển thị cảnh báo vi phạm nguyên tắc 4 mắt
+else Hợp lệ — Xử lý quyết định duyệt
+    alt decision == 'REJECTED' (thiếu lý do thì báo lỗi)
+        alt Thiếu reject_reason
+            svc --> ctrl : Throw BadRequestException (MS01: Bắt buộc nhập lý do từ chối)
+            ctrl --> ui : 400 Bad Request
+            ui --> mgr : Yêu cầu nhập lý do từ chối phiếu
+        else Có lý do từ chối
+            group BEGIN $transaction
+                svc -> grDB : UPDATE goods_receipts\nSET status = 'REJECTED', approved_by = currentUser.id,\nreject_reason = dto.reject_reason, approved_at = NOW
+                activate grDB
+                grDB --> svc : OK
+                deactivate grDB
+                svc -> auditDB : INSERT audit_logs (action = 'REJECT_RECEIPT', target_id = id)
+                activate auditDB
+                auditDB --> svc : OK
+                deactivate auditDB
+                svc -> svc : COMMIT $transaction
+            end
+
+            svc -> ws : emit('receipt:decided', {receiptId, status: 'REJECTED', reason})
+            activate ws
+            ws -> notifyUI : Đẩy thông báo phiếu nhập bị từ chối
+            activate notifyUI
+            notifyUI --> staff : Hiển thị lý do từ chối để Thủ kho kiểm tra lại
+            deactivate notifyUI
+            deactivate ws
+
+            svc --> ctrl : GoodsReceiptDTO (status = 'REJECTED')
+            ctrl --> ui : 200 OK
+            ui --> mgr : Xác nhận đã từ chối phiếu nhập
+        end
+    else decision == 'APPROVED'
+        group BEGIN $transaction
+            svc -> grDB : UPDATE goods_receipts\nSET status = 'APPROVED', approved_by = currentUser.id, approved_at = NOW
+            activate grDB
+            grDB --> svc : OK
+            deactivate grDB
+            svc -> auditDB : INSERT audit_logs (action = 'APPROVE_RECEIPT', target_id = id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+            svc -> svc : COMMIT $transaction
+        end
+
+        note right of grDB
+            Phê duyệt APPROVED CHƯA cộng tồn kho.
+            Tồn kho chỉ được cộng khi Thủ kho xác nhận
+            tiếp nhận thực tế hàng hóa (trạng thái RECEIVED).
+        end note
+
+        svc -> ws : emit('receipt:decided', {receiptId, status: 'APPROVED'})
+        activate ws
+        ws -> notifyUI : Đẩy thông báo phiếu đã duyệt, sẵn sàng tiếp nhận hàng
+        activate notifyUI
+        notifyUI --> staff : Thông báo có thể tiến hành tiếp nhận thực tế
+        deactivate notifyUI
+        deactivate ws
+
+        svc --> ctrl : GoodsReceiptDTO (status = 'APPROVED')
+        ctrl --> ui : 200 OK
+        ui --> mgr : Hiển thị xác nhận phê duyệt thành công (MS02)
+    end
+end
+deactivate svc
+deactivate ctrl
+
+deactivate ui
+@enduml

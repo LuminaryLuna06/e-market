@@ -1,0 +1,84 @@
+@startuml
+title POS-UC09: Bán hàng Ngoại tuyến (IndexedDB / Dexie.js) & Tự đồng bộ FIFO khi có mạng
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Nhân viên thu ngân" as cashier
+actor "Sự kiện Mạng trình duyệt\n(Offline / Online Event)" as netEvent
+actor "Quản lý ca" as manager
+
+boundary "Giao diện POS Ngoại tuyến\n(PosOfflineUI)" as offlineUI
+boundary "Bộ kích hoạt Đồng bộ\n(SyncTriggerBoundary)" as syncTrigger
+boundary "Cảnh báo Đồng bộ\n(SyncAlertBoundary)" as syncAlertUI
+
+control "PosSyncController" as syncCtrl
+control "PosSyncService" as syncSvc
+
+entity "IndexedDB Trình duyệt\n(Dexie.js: cachedProducts,\nofflineOrdersQueue)" as dexieDB
+entity "Orders & Items DB\n(orders, order_items)" as orderDB
+entity "Inventory & Batches DB\n(inventory_balances,\nproduct_batches)" as invDB
+
+== 1. Phát hiện mất mạng & bán hàng chế độ Ngoại tuyến ==
+netEvent -> syncTrigger : Phát sự kiện navigator.onLine = false hoặc API timeout
+syncTrigger -> offlineUI : Bật chế độ Offline Mode (hiển thị huy hiệu ngoại tuyến trên Web)
+offlineUI --> cashier : Cảnh báo mất kết nối mạng - tự chuyển sang đọc dữ liệu cache cục bộ
+
+cashier -> offlineUI : Nhập/quét mã SP (camera/bàn phím), áp giá Tier từ cache & thu tiền mặt
+offlineUI -> dexieDB : Tra cứu thông tin SP & giá Tier 1/2/3 từ cachedProducts
+dexieDB --> offlineUI : Dữ liệu sản phẩm cache
+offlineUI -> offlineUI : Sinh mã đơn tạm offline_ref = 'OFF-STORE01-XXXX'
+offlineUI -> dexieDB : INSERT offlineOrdersQueue (offline_ref, items, total_amount,\npayment_method='CASH', status='PENDING_SYNC', created_at)
+dexieDB --> offlineUI : Đã lưu đơn tạm an toàn trong IndexedDB
+offlineUI --> cashier : Hiển thị hóa đơn tạm (nhãn NGOẠI TUYẾN - CHỜ ĐỒNG BỘ) trên trình duyệt
+
+== 2. Có mạng trở lại & đồng bộ FIFO lên máy chủ ==
+netEvent -> syncTrigger : Phát sự kiện navigator.onLine = true (kết nối Internet phục hồi)
+syncTrigger -> dexieDB : Đọc toàn bộ đơn PENDING_SYNC sắp xếp tăng dần theo created_at (FIFO)
+dexieDB --> syncTrigger : Danh sách đơn tạm cần đồng bộ [OFF-0001, OFF-0002, ...]
+
+loop Với từng đơn trong hàng đợi theo đúng thứ tự FIFO
+  syncTrigger -> syncCtrl : POST /api/v1/pos/orders/sync {offline_ref, store_id, items, payment, customer_id}
+  syncCtrl -> syncSvc : syncOfflineOrder(dto)
+
+  syncSvc -> orderDB : Kiểm tra filtered unique index offline_ref đã tồn tại chưa
+  orderDB --> syncSvc : Kết quả kiểm tra trùng
+
+  alt offline_ref đã tồn tại (Idempotent - chống đồng bộ trùng)
+    syncSvc --> syncCtrl : Trả 200 OK {status: 'ALREADY_SYNCED', order_no}
+    syncCtrl --> syncTrigger : HTTP 200 OK (không tạo trùng đơn, không trừ tồn 2 lần)
+    syncTrigger -> dexieDB : UPDATE offlineOrdersQueue SET status='SYNCED'
+    dexieDB --> syncTrigger : Đã đánh dấu hoàn tất
+  else Đơn mới chưa từng đồng bộ
+    group ACID $transaction (WITH (UPDLOCK, ROWLOCK) - Chống âm kho)
+      syncSvc -> invDB : Khóa & kiểm tra tồn khả dụng tại store_id cho từng SP trong đơn
+      invDB --> syncSvc : Số tồn khả dụng thực tế trên SQL Server
+
+      alt Xung đột tồn kho (quantity_available < qty)
+        syncSvc -> orderDB : ROLLBACK transaction (không cho phép âm kho)
+        syncSvc --> syncCtrl : Trả lỗi 409 Conflict (MS24: Xung đột tồn kho khi đồng bộ ngoại tuyến)
+        syncCtrl --> syncTrigger : HTTP 409 + {status: 'SYNC_CONFLICT', offline_ref, shortItems}
+        syncTrigger -> dexieDB : UPDATE offlineOrdersQueue SET status='SYNC_CONFLICT', error_detail
+        dexieDB --> syncTrigger : Đã lưu trạng thái cần xử lý thủ công
+        syncTrigger -> syncAlertUI : Báo xung đột tồn kho cho Quản lý ca đối soát
+        syncAlertUI --> manager : Hiển thị cảnh báo đơn OFF-STORE01-XXXX bị kẹt tồn kho
+      else Đủ tồn khả dụng (quantity_available >= qty)
+        syncSvc -> invDB : Trừ product_batches theo FEFO & giảm inventory_balances (CHECK >= 0)
+        invDB --> syncSvc : Đã trừ tồn thành công
+        syncSvc -> orderDB : INSERT orders (status='COMPLETED', offline_ref, order_no='HD-...')\n+ order_items + payments (COMMIT)
+        orderDB --> syncSvc : Đã lưu hóa đơn chính thức
+        syncSvc --> syncCtrl : Trả 201 Created {status: 'SYNCED', order_no}
+        syncCtrl --> syncTrigger : HTTP 201 Created
+        syncTrigger -> dexieDB : UPDATE offlineOrdersQueue SET status='SYNCED', order_no
+        dexieDB --> syncTrigger : Đã cập nhật hàng đợi
+      end
+    end
+  end
+end
+
+syncTrigger -> offlineUI : Tổng hợp kết quả đồng bộ hàng đợi FIFO
+offlineUI --> cashier : Cập nhật huy hiệu Online & số đơn đã đồng bộ / xung đột (nếu có)
+
+@enduml

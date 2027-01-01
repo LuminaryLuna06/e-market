@@ -1,0 +1,165 @@
+@startuml
+title Sơ đồ Use Case Tổng quan — Hệ thống Quản lý Chuỗi Siêu thị eMarket (A3 Landscape)
+
+left to right direction
+page 1x1
+skinparam dpi 150
+scale max 2480 width
+skinparam shadowing false
+skinparam packageStyle rectangle
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 10
+skinparam actorFontSize 10
+skinparam usecaseFontSize 9
+skinparam packageFontSize 11
+skinparam nodesep 12
+skinparam ranksep 28
+skinparam ArrowColor #374151
+skinparam ActorBorderColor #059669
+skinparam ActorBackgroundColor #ECFDF5
+skinparam UsecaseBorderColor #059669
+skinparam UsecaseBackgroundColor #F8F9FA
+skinparam RectangleBorderColor #1F2933
+
+' === VALID ACTORS (loại bỏ Kế toán kho, Kế toán công nợ; không có Thu ngân ở EPIC-04) ===
+actor "Khách vãng lai" as guest
+actor "Khách hàng thành viên" as member
+actor "Nhân viên thu ngân" as cashier
+actor "Quản lý ca /\nCửa hàng trưởng" as shiftMgr
+actor "Nhân viên cửa hàng /\nThủ kho" as staff
+actor "Quản lý kho" as whMgr
+actor "Quản lý danh mục\n(Kho TT)" as catMgr
+actor "Quản trị hệ thống /\nSuper Admin" as admin
+actor "Bộ lập lịch\n(Cron Scheduler)" as cron
+actor "Cổng thanh toán\nSandbox / VietQR" as paySandbox
+
+rectangle "Hệ thống Quản lý Chuỗi Siêu thị eMarket (100% Web: PC / Laptop / Smartphone)" as sys {
+
+  package "EPIC-01: Bán hàng POS, Tính tiền & Ưu đãi điểm thưởng" as pkg1 {
+    usecase "POS-UC01: Mở/Đóng ca\n& Z-Report" as pos01
+    usecase "POS-UC02: Định danh hội viên\n(SĐT / QR)" as pos02
+    usecase "POS-UC03: Đăng ký nhanh\nhội viên (5s)" as pos03
+    usecase "POS-UC04: Nhập/Quét SKU\n& Tính giá Tier 3→2→1" as pos04
+    usecase "POS-UC05: Áp Voucher &\nQuy đổi điểm (≤50%)" as pos05
+    usecase "POS-UC06: Thanh toán Tiền mặt /\nVietQR & Thẻ (Sandbox)" as pos06
+    usecase "POS-UC07: Hiển thị hóa đơn Web,\nTrừ tồn FEFO & Cộng điểm" as pos07
+    usecase "POS-UC08: Hủy đơn DRAFT /\nXóa món >500k (PIN)" as pos08
+    usecase "POS-UC09: Bán hàng Offline\n(IndexedDB) & Đồng bộ FIFO" as pos09
+  }
+
+  package "EPIC-02: Gọi hàng, Nhập/Xuất & Kiểm soát Tồn kho đa kho" as pkg2 {
+    usecase "GH-UC01: Lập yêu cầu\ngọi hàng cửa hàng → kho" as gh01
+    usecase "GH-UC02: Kiểm tra khả dụng\n& Duyệt gọi hàng (4 mắt)" as gh02
+    usecase "NK-UC01: Lập phiếu\nnhập kho (DRAFT)" as nk01
+    usecase "NK-UC02: Gửi duyệt\nphiếu nhập kho" as nk02
+    usecase "NK-UC03: Duyệt/Từ chối\nphiếu nhập (4 mắt)" as nk03
+    usecase "NK-UC04: Tiếp nhận thực tế\n& Hoàn tất (RECEIVED)" as nk04
+    usecase "XK-UC01: Lập phiếu\nxuất kho (FEFO)" as xk01
+    usecase "XK-UC02: Duyệt phiếu\nxuất kho (4 mắt)" as xk02
+    usecase "XK-UC03: Xác nhận xuất (ISSUED)\n& Cập nhật tồn (chống âm)" as xk03
+    usecase "TK-UC01: Cấu hình ngưỡng &\nCảnh báo Min/Max/Cận date" as tk01
+    usecase "TK-UC02: Điều chuyển kho\nnội bộ (StockTransfer)" as tk02
+    usecase "TK-UC03: Quản lý\ndanh mục kho" as tk03
+  }
+
+  package "EPIC-03: Danh mục dùng chung & Sao lưu dữ liệu" as pkg3 {
+    usecase "DM-UC01a: Thêm mới\ndanh mục thủ công" as dm01a
+    usecase "DM-UC01b: Import Excel\ndanh mục (.xlsx)" as dm01b
+    usecase "DM-UC02: Xem danh sách &\nchi tiết danh mục" as dm02
+    usecase "DM-UC03: Cập nhật danh mục\n(Optimistic Lock)" as dm03
+    usecase "DM-UC04: Xóa / Ngừng\nhoạt động danh mục" as dm04
+    usecase "BK-UC01: Cấu hình lịch\nsao lưu tự động" as bk01
+    usecase "BK-UC02: Thực thi Daily Backup\n(SHA-256, tách DB)" as bk02
+    usecase "BK-UC03: Giám sát nhật ký\nsao lưu (Read-only)" as bk03
+    usecase "BK-UC04: Khôi phục dữ liệu\n(Restore — Super Admin)" as bk04
+  }
+
+  package "EPIC-04: Kiosk Web tra cứu & Hồ sơ Khách hàng thành viên" as pkg4 {
+    usecase "UC-01: Tra cứu giá, vị trí kệ\n& HSD FEFO tại Kiosk Web" as k01
+    usecase "UC-02: Đăng ký, cập nhật hồ sơ\n& Cấp thẻ thành viên" as k02
+    usecase "UC-03: Xét hạng thành viên\nđịnh kỳ cuối Quý" as k03
+    usecase "UC-04: Xem thẻ điện tử &\nLịch sử mua sắm (Portal)" as k04
+  }
+}
+
+' === ACTOR ASSOCIATIONS ===
+' Khách vãng lai & Thành viên
+guest --> k01
+guest --> pos04
+member --> pos02
+member --> k02
+member --> k04
+
+' Thu ngân & Quản lý ca (CHỈ ở EPIC-01, KHÔNG ở EPIC-04)
+cashier --> pos01
+cashier --> pos02
+cashier --> pos03
+cashier --> pos04
+cashier --> pos05
+cashier --> pos06
+cashier --> pos07
+cashier --> pos08
+cashier --> pos09
+
+shiftMgr --> pos01
+shiftMgr --> pos08
+shiftMgr --> dm02
+
+' Kho & Gọi hàng (EPIC-02)
+staff --> gh01
+staff --> nk01
+staff --> nk02
+staff --> nk04
+staff --> xk01
+staff --> xk03
+staff --> tk02
+
+whMgr --> gh02
+whMgr --> nk03
+whMgr --> xk02
+whMgr --> tk01
+whMgr --> tk02
+whMgr --> tk03
+
+' Danh mục & Sao lưu (EPIC-03)
+catMgr --> dm01a
+catMgr --> dm01b
+catMgr --> dm02
+catMgr --> dm03
+catMgr --> dm04
+
+admin --> bk01
+admin --> bk02
+admin --> bk03
+admin --> bk04
+admin --> tk03
+
+' System Actors
+paySandbox --> pos06
+cron --> bk02
+cron --> k03
+
+' === KEY INCLUDE / EXTEND RELATIONSHIPS ===
+pos06 ..> pos07 : <<include>>
+pos05 ..> pos04 : <<extend>>
+pos08 ..> pos04 : <<extend>>
+pos09 ..> pos07 : <<include>>
+nk02 ..> nk01 : <<include>>
+nk04 ..> nk03 : <<include>>
+xk03 ..> xk02 : <<include>>
+gh02 ..> tk02 : <<extend>>
+nk04 ..> tk01 : <<include>>
+xk03 ..> tk01 : <<include>>
+dm01b ..> dm01a : <<extend>>
+
+legend right
+  **Phạm vi loại trừ (Out-of-Scope):**
+  • Không có Công nợ, Kế toán kho, Kế toán công nợ
+  • Không có Báo cáo thống kê / Xuất Excel-PDF báo cáo
+  • Không lặp tích/tiêu điểm & Voucher tại EPIC-04
+  • 100% Web trên PC/Laptop & Smartphone (no POS/Kiosk hardware)
+  *Ghi chú mã UC EPIC-03:* theo Form 2/3/4 v2 (DM-UC01=Thêm mới, DM-UC02=Xem).
+endlegend
+
+@enduml

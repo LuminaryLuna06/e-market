@@ -28,14 +28,14 @@
 
 1. **Tốc độ xử lý & độ chính xác giá tại quầy bán hàng (POS):** Chuẩn hóa nhận diện mã sản phẩm, tự động áp giá theo phân hạng khách hàng (`Tier 1/2/3`), tính toán ưu đãi điểm/Voucher và duy trì bán hàng liên tục qua **Offline Mode** khi mất mạng.
 2. **Điều phối gọi hàng & kiểm soát tồn kho đa kho:** Kết nối luồng gọi hàng từ cửa hàng chi nhánh về kho, kiểm soát quy trình nhập – xuất kho theo nguyên tắc **4 mắt** (lập phiếu và duyệt phiếu tách biệt), quản lý lô/hạn sử dụng (**FEFO**), chống âm kho tuyệt đối và tự động cảnh báo ngưỡng tồn Min/Max/cận date.
-3. **Đồng bộ danh mục & an toàn dữ liệu:** Quản lý tập trung 4 bộ danh mục dùng chung toàn chuỗi và thực hiện sao lưu dữ liệu tự động hằng ngày (**Daily Backup**), hỗ trợ khôi phục khi gặp sự cố. _(Phạm vi đồ án **không bao gồm** nghiệp vụ quản lý công nợ, báo cáo thống kê và xuất file Excel/PDF)._
+3. **Đồng bộ danh mục & an toàn dữ liệu:** Quản lý tập trung 2 bộ danh mục dùng chung (`Sản phẩm`, `Ngành hàng`) toàn chuỗi và thực hiện sao lưu dữ liệu tự động hằng ngày (**Daily Backup**), hỗ trợ khôi phục khi gặp sự cố. _(Phạm vi đồ án **không bao gồm** nghiệp vụ quản lý công nợ, báo cáo thống kê và xuất file Excel/PDF)._
 4. **Minh bạch thông tin cho khách hàng:** Cung cấp **Kiosk Web tra cứu công cộng** (không cần đăng nhập) để xem giá niêm yết theo chi nhánh và hạn sử dụng sản phẩm, kết hợp **Cổng Web Khách hàng** theo dõi hồ sơ thành viên và lịch sử mua sắm.
 
 ### 1.2. Mô hình triển khai & Phạm vi
 
 ```mermaid
 flowchart TD
-    HQ["🏢 Máy chủ Trung tâm (Central Server & SQL Server)<br/>• Dữ liệu tập trung phân lập theo store_id<br/>• 4 Danh mục dùng chung toàn chuỗi<br/>• Daily Backup & Xét hạng thành viên"]
+    HQ["🏢 Máy chủ Trung tâm (Central Server & SQL Server)<br/>• Dữ liệu tập trung phân lập theo store_id<br/>• 2 Danh mục dùng chung (Sản phẩm, Ngành hàng)<br/>• Daily Backup & Xét hạng thành viên"]
 
     subgraph BR["🛒 Mỗi Chi nhánh Siêu thị (store_id) — Chạy trên Web (PC / Điện thoại)"]
         POS["💳 Giao diện POS Bán hàng (EPIC-01)<br/>• Nhập/quét mã qua bàn phím/camera<br/>• Pricing Tier, Điểm thưởng & Voucher<br/>• Thanh toán & Offline Cache (SQLite/IndexedDB)"]
@@ -48,7 +48,7 @@ flowchart TD
     HQ <===>|"RESTful API / WebSocket / Webhook"| POS
     HQ <===>|"RESTful API / ACID Transaction"| WH
     HQ --->|"Read-only HTTP GET (Rate Limit)"| KIOSK
-    HQ <===>|"JWT / OTP Auth"| PORTAL
+    HQ <===>|"JWT Auth (SĐT + Mật khẩu)"| PORTAL
 ```
 
 - **Trong phạm vi (In-Scope):** Thực hiện 4 phân hệ nghiệp vụ cốt lõi (Bán hàng POS & Ưu đãi; Gọi hàng – Nhập/Xuất – Tồn kho đa kho; Danh mục dùng chung – Daily Backup; Kiosk tra cứu & Hồ sơ khách hàng thành viên) trên nền tảng Web với **CSDL tập trung** phân lập theo `store_id`.
@@ -81,7 +81,7 @@ _(Đã loại bỏ các tác nhân không còn thuộc phạm vi đồ án: **K�
 2. **Khách hàng thành viên (Member / Wholesale Buyer):** Định danh qua SĐT/mã QR để hưởng giá ưu đãi Tier 2/Tier 3, tích/tiêu điểm và dùng Voucher tại quầy POS; đăng nhập Cổng Web Khách hàng xem hồ sơ, hạng thẻ và lịch sử đơn hàng.
 3. **Nhân viên thu ngân (Cashier):** Vận hành màn hình POS trên trình duyệt máy tính/điện thoại: mở/đóng ca (`Z-Report`), định danh/đăng ký nhanh hội viên, nhập/quét mã sản phẩm, áp điểm thưởng/Voucher, xử lý thanh toán và hiển thị hóa đơn trên trình duyệt. _(Chỉ tham gia ở Phân hệ 1 – POS, không làm tác nhân của Phân hệ 4)._
 4. **Nhân viên cửa hàng / Thủ kho & Quản lý kho:** Nhân viên cửa hàng/Thủ kho gửi yêu cầu gọi hàng từ cửa hàng đến kho, lập phiếu nhập kho và phiếu xuất kho, ghi nhận thực tế theo lô/HSD; Quản lý kho phê duyệt phiếu theo nguyên tắc 4 mắt và xử lý cảnh báo tồn kho.
-5. **Quản lý ca / Quản lý siêu thị:** Xác nhận các thao tác nhạy cảm tại quầy POS (hủy đơn hàng đang lập hoặc xóa sản phẩm giá trị lớn có lý do và mã PIN xác nhận), đối soát doanh thu tiền mặt cuối ca và quản trị 4 bộ danh mục dùng chung.
+5. **Quản lý ca / Quản lý danh mục & chi nhánh:** Quản lý ca/cửa hàng trưởng xác nhận các thao tác nhạy cảm tại quầy POS (hủy đơn hàng đang lập hoặc xóa sản phẩm giá trị lớn có lý do và mã PIN xác nhận) và đối soát doanh thu tiền mặt cuối ca; `Quản lý danh mục tại Kho trung tâm` quản trị 2 bộ danh mục dùng chung (`Sản phẩm`, `Ngành hàng`), còn `Quản lý Chi nhánh` chỉ có quyền xem (read-only).
 6. **Quản trị hệ thống (Super Admin):** Quản lý tài khoản, phân quyền RBAC, cấu hình chính sách hạng thẻ/Kiosk, giám sát nhật ký sao lưu và thực thi khôi phục dữ liệu (`Restore`).
 7. **Tác nhân tự động (System Actors):** Bộ lập lịch (`Cron Scheduler`: Daily Backup, Batch Job xét hạng thành viên cuối Quý) và Cổng thanh toán mô phỏng (`Sandbox EFTPOS / VietQR Webhook`).
 
@@ -95,8 +95,8 @@ Hệ thống eMarket hiện tại được tổ chức thành **4 phân hệ ngh
 | :---------- | :------------------------------------------------------ | :------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **EPIC-01** | Bán hàng tại quầy (POS), Tính tiền & Ưu đãi điểm thưởng | Nguyễn Dương Nhật Minh _(phối hợp Đinh Trọng Anh)_ | [Form-No.2-CRS-Epic1.docx](docs/v1-final/Form-No.2-CRS-Epic1.docx), [Form-No.3-RA-Epic1.docx](docs/v1-final/Form-No.3-RA-Epic1.docx)                                                                                                                             |
 | **EPIC-02** | Gọi hàng, Nhập/Xuất & Kiểm soát Tồn kho đa kho          | Nghiêm Trường An                                   | [Form-No.2-CRS-Epic2.docx](docs/v1-final/Form-No.2-CRS-Epic2.docx), [Form-No.3-RA-Epic2.docx](docs/v1-final/Form-No.3-RA-Epic2.docx)                                                                                                                             |
-| **EPIC-03** | Danh mục dùng chung & Sao lưu dữ liệu                   | Hà Nguyễn Minh Hiếu                                | [Form-No.2-CRS-Epic3.docx](docs/v1-final/Form-No.2-CRS-Epic3.docx), [Form-No.3-RA-Epic3.docx](docs/v1-final/Form-No.3-RA-Epic3.docx), [Form-No.4-CD-Epic3.docx](docs/9-12/Form-No.4-CD-Epic3.docx), [Form-No.5-TD-Epic3.docx](docs/9-12/Form-No.5-TD-Epic3.docx) |
-| **EPIC-04** | Trạm Kiosk tra cứu & Hồ sơ Khách hàng thành viên        | Trần Anh Quân                                      | [Form-No.2-CRS-Epic4.docx](docs/v1-final/Form-No.2-CRS-Epic4.docx), [Form_No.3_RA-Epic4.docx](docs/v1-final/Form_No.3_RA-Epic4.docx)                                                                                                                             |
+| **EPIC-03** | Danh mục dùng chung & Sao lưu dữ liệu                   | Hà Nguyễn Minh Hiếu                                | [Form-No.2-CRS-Epic3-v2.docx](not-final-docs/last/Form-No.2-CRS-Epic3-v2.docx), [Form-No.3-RA-Epic3-v2.docx](not-final-docs/last/Form-No.3-RA-Epic3-v2.docx), [Form-No.4-CD-Epic3-v2.docx](not-final-docs/last/Form-No.4-CD-Epic3-v2.docx), [Form-No.5-TD-Epic3.docx](not-final-docs/v2-final/Form-No.5-TD-Epic3.docx) |
+| **EPIC-04** | Trạm Kiosk tra cứu & Hồ sơ Khách hàng thành viên        | Trần Anh Quân                                      | [Form-No.2-CRS-Epic4-v2.docx](not-final-docs/last/Form-No.2-CRS-Epic4-v2.docx), [Form_No.3_RA-Epic4-v2.docx](not-final-docs/last/Form_No.3_RA-Epic4-v2.docx), [Form-No.4-CD-Epic4.docx](not-final-docs/v2-final/Form-No.4-CD-Epic4.docx), [Form-No.5-TD-Epic4.docx](not-final-docs/v2-final/Form-No.5-TD-Epic4.docx) |
 
 ---
 
@@ -171,25 +171,25 @@ Phân hệ đảm nhiệm quản trị dữ liệu danh mục nền tảng toàn
 #### Phạm vi & Chức năng chính
 
 - **Quản lý & đồng bộ danh mục dùng chung (`FR-301` → `FR-304`):**
-  - Quản lý **Sản phẩm (`Product`)**, **Ngành hàng (`Category`)** trên cùng chuẩn `Base CRUD Template` (tìm kiếm, lọc, phân trang).
+  - Quản lý **2 bộ danh mục** (**Sản phẩm (`Product`)**, **Ngành hàng (`Category`)**) trên cùng chuẩn `Base CRUD Template` (tìm kiếm, lọc, phân trang). `Quản lý danh mục tại Kho trung tâm` có quyền CRUD + Import Excel + đồng bộ; `Quản lý Chi nhánh` chỉ có quyền xem (read-only).
   - Hỗ trợ Import hàng loạt từ Excel (kèm báo cáo dòng lỗi) và nhập/tìm mã sản phẩm qua bàn phím hoặc camera trên máy tính/điện thoại.
-  - Mã danh mục duy nhất và không cho sửa sau khi tạo; **chặn xóa vật lý** nếu bản ghi đã phát sinh giao dịch hoặc còn tồn kho (chỉ cho phép chuyển trạng thái _Ngừng hoạt động_); ghi `Audit Log` khi thay đổi dữ liệu nhạy cảm như giá bán.
-- **Sao lưu & Khôi phục dữ liệu (`FR-313`, `FR-314`):**
-  - **Daily Backup:** Bộ lập lịch tự động sao lưu CSDL hằng ngày ở chế độ online không làm gián đoạn bán hàng, đặt tên chuẩn `Backup_YYYYMMDD_HHmmss`, lưu tách biệt (`eMarketBackupDB`) và kiểm tra tính toàn vẹn tệp (`SHA-256`).
-  - **Giám sát & Restore:** Chỉ `Super Admin` được xem nhật ký backup và thực hiện khôi phục khi có sự cố (yêu cầu mật khẩu xác nhận, bật chế độ bảo trì và tạo bản sao lưu an toàn trước khi ghi đè).
+  - Mã danh mục duy nhất và không cho sửa sau khi tạo; hỗ trợ **Optimistic Locking** (`version` → trả `409 Conflict` nếu xung đột); **chặn xóa vật lý** nếu bản ghi đã phát sinh giao dịch hoặc còn tồn kho (chỉ cho phép chuyển trạng thái _Ngừng hoạt động_); ghi `Audit Log` khi thay đổi dữ liệu nhạy cảm như giá bán.
+- **Sao lưu & Khôi phục dữ liệu (`FR-305` → `FR-308`):**
+  - **Cấu hình & Daily Backup (`FR-305`, `FR-306`):** Thiết lập lịch và số ngày lưu trữ; bộ lập lịch tự động sao lưu CSDL hằng ngày ở chế độ online không làm gián đoạn bán hàng, đặt tên chuẩn `Backup_YYYYMMDD_HHmmss`, lưu tách biệt (`eMarketBackupDB`) và kiểm tra tính toàn vẹn tệp (`SHA-256`).
+  - **Giám sát & Restore (`FR-307`, `FR-308`):** Xem nhật ký sao lưu ở chế độ read-only; chỉ `Super Admin` được thực hiện khôi phục khi có sự cố (yêu cầu mật khẩu xác nhận tối đa 3 lần sai, bật chế độ bảo trì, tạo bản sao lưu an toàn trước khi ghi đè và rollback nếu thất bại).
 
-#### Danh sách Use Case (`8 Use Cases` sau khi bỏ Công nợ, Báo cáo & Xuất Excel/PDF)
+#### Danh sách Use Case (`8 Use Cases` sau khi bỏ Công nợ, Báo cáo & Xuất Excel/PDF — đồng bộ mã v2)
 
-| Module con              | Mã UC     | Tên Use Case                                 |
-| :---------------------- | :-------- | :------------------------------------------- |
-| **Danh mục chung**      | `DM-UC01` | Xem danh sách và chi tiết dữ liệu danh mục   |
-|                         | `DM-UC02` | Thêm mới dữ liệu danh mục (kèm Import Excel) |
-|                         | `DM-UC03` | Cập nhật thông tin danh mục                  |
-|                         | `DM-UC04` | Xóa hoặc ngừng hoạt động dữ liệu danh mục    |
-| **Sao lưu & Khôi phục** | `BK-UC01` | Thiết lập cấu hình sao lưu tự động           |
-|                         | `BK-UC02` | Thực thi sao lưu dữ liệu (Daily Backup)      |
-|                         | `BK-UC03` | Giám sát nhật ký sao lưu                     |
-|                         | `BK-UC04` | Khôi phục dữ liệu (Restore)                  |
+| Module con              | Mã UC     | Mã FR    | Tên Use Case                                            |
+| :---------------------- | :-------- | :------- | :------------------------------------------------------ |
+| **Danh mục chung**      | `DM-UC01` | `FR-301` | Thêm mới dữ liệu danh mục (thủ công & Import Excel)     |
+|                         | `DM-UC02` | `FR-302` | Xem danh sách và chi tiết dữ liệu danh mục              |
+|                         | `DM-UC03` | `FR-303` | Cập nhật thông tin danh mục                             |
+|                         | `DM-UC04` | `FR-304` | Xóa hoặc ngừng hoạt động dữ liệu danh mục               |
+| **Sao lưu & Khôi phục** | `BK-UC01` | `FR-305` | Thiết lập cấu hình sao lưu tự động                      |
+|                         | `BK-UC02` | `FR-306` | Thực thi sao lưu dữ liệu (Daily Backup)                 |
+|                         | `BK-UC03` | `FR-307` | Giám sát nhật ký sao lưu                                |
+|                         | `BK-UC04` | `FR-308` | Khôi phục dữ liệu (Restore — `Super Admin`)             |
 
 ---
 
@@ -204,18 +204,20 @@ Phân hệ cung cấp giao diện Web tra cứu sản phẩm công cộng (khôn
 > - **Loại bỏ phần trùng lặp với Phân hệ 1 (Minh):** Bỏ toàn bộ nghiệp vụ **tích điểm, tiêu điểm, áp dụng/phát hành Voucher** khỏi Phân hệ 4.
 > - **Loại bỏ tác nhân:** Bỏ actor **Thu ngân** khỏi Phân hệ 4 (chỉ còn _Khách vãng lai_, _Khách hàng thành viên_, _Quản trị hệ thống_ và _Bộ lập lịch_).
 
-#### Phạm vi & Chức năng chính
+#### Phạm vi & Chức năng chính (`FR-01` → `FR-07`)
 
 - **Trạm Kiosk Web tra cứu công cộng – No Login (`FR-01`, `FR-02`):**
   - Chạy chế độ _Stateless Guest_ (không đăng nhập, không lưu cookie/thông tin cá nhân), gọi Read-only `HTTP GET` API tách biệt (Rate Limit `30 req/phút/thiết bị`), phản hồi `< 2 giây`.
   - Khách hàng nhập tên/mã SKU hoặc quét mã qua camera trên máy tính/điện thoại để xem giá bán hiện tại theo chi nhánh (`store_id`), giá thành viên, hạn sử dụng lô gần nhất (**FEFO**), xuất xứ và vị trí kệ; **tuyệt đối ẩn giá vốn và số tồn nội bộ**.
   - Tự động đếm ngược **45 giây** không tương tác (_Inactivity Timeout_) để xóa lịch sử tìm kiếm và đưa màn hình về trạng thái chờ `Standby`.
 - **Quản lý hồ sơ khách hàng & Tự động cấp thẻ thành viên (`FR-03`, `FR-04`):**
-  - Khách hàng tự đăng ký và cập nhật hồ sơ cá nhân trên Website theo **Số điện thoại duy nhất (`phone UNIQUE`)** xác thực OTP/mật khẩu; tự động kích hoạt thẻ thành viên điện tử (mã Barcode/QR) hạng mặc định `STANDARD`.
-- **Theo dõi hạng thành viên định kỳ theo Quý (`FR-08` phần xét hạng):**
+  - Khách hàng tự đăng ký và cập nhật hồ sơ cá nhân trên Website theo **Số điện thoại duy nhất (`phone UNIQUE`)** xác thực bằng **SĐT + Mật khẩu**; tự động kích hoạt thẻ thành viên điện tử (mã Barcode/QR) hạng mặc định `STANDARD` (không ràng buộc đơn tối thiểu 100k).
+- **Theo dõi hạng thành viên định kỳ theo Quý (`FR-05`):**
   - Bộ lập lịch (`Scheduled Batch Job`) chạy độc lập vào `23:59:59` ngày cuối mỗi Quý dương lịch (`31/03`, `30/06`, `30/09`, `31/12`) để đối chiếu tổng chi tiêu Quý (`quarter_spend`) và cập nhật hạng thành viên (`STANDARD` `< 2.000.000đ`, `ELITE` `2.000.000đ – < 5.000.000đ`, `VIP` `>= 5.000.000đ`).
-- **Cổng Web Khách hàng (`FR-09`):**
-  - Hội viên đăng nhập bằng SĐT + Mật khẩu/OTP để xem mã thẻ điện tử, hạng thẻ hiện tại, tiến trình chi tiêu Quý và tra cứu lịch sử chi tiết các hóa đơn đã mua (đồng bộ từ quầy POS).
+- **Cổng Web Khách hàng (`FR-06`):**
+  - Hội viên đăng nhập bằng **SĐT + Mật khẩu** (khóa tạm 15 phút khi nhập sai quá 5 lần) để xem mã thẻ điện tử, hạng thẻ hiện tại, tiến trình chi tiêu Quý và tra cứu lịch sử chi tiết các hóa đơn đã hoàn tất (`COMPLETED`, đồng bộ từ quầy POS).
+- **Cấu hình ngưỡng hạng, Kiosk & giám sát Batch Job (`FR-07`):**
+  - `Quản trị hệ thống` cấu hình ngưỡng xét hạng thành viên, tham số Kiosk (ví dụ timeout) và giám sát nhật ký thực thi của Batch Job xét hạng định kỳ.
 
 #### Danh sách Use Case sau điều chỉnh
 
@@ -232,7 +234,7 @@ Phân hệ cung cấp giao diện Web tra cứu sản phẩm công cộng (khôn
 
 ```mermaid
 flowchart LR
-    E3_CAT["EPIC-03: Danh mục<br/>(Sản phẩm, NCC, Giá Tier)"] -->|"Đồng bộ mã hàng & giá bán"| E1_POS["EPIC-01: POS & Điểm/Voucher"]
+    E3_CAT["EPIC-03: Danh mục<br/>(Sản phẩm, Ngành hàng, Giá Tier)"] -->|"Đồng bộ mã hàng & giá bán"| E1_POS["EPIC-01: POS & Điểm/Voucher"]
     E3_CAT -->|"Cung cấp SKU & thông tin NCC"| E2_INV["EPIC-02: Gọi hàng & Kho"]
     E3_CAT -->|"Giá bán niêm yết & vị trí kệ"| E4_KIOSK["EPIC-04: Kiosk & Hồ sơ KH"]
 

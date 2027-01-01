@@ -1,0 +1,63 @@
+@startuml
+title POS-UC02: Định danh hội viên nhanh qua Số điện thoại hoặc Quét QR Camera
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Khách hàng thành viên" as member
+actor "Nhân viên thu ngân" as cashier
+
+boundary "Màn hình POS & Camera\n(PosCustomerLookupUI)" as lookupUI
+
+control "PosCustomerController" as custCtrl
+control "PosCustomerService" as custSvc
+
+entity "Customers DB\n(customers)" as custDB
+entity "CustomerTiers DB\n(customer_tiers)" as tierDB
+entity "LoyaltyAccounts DB\n(loyalty_accounts)" as loyaltyDB
+entity "Orders DB\n(orders - DRAFT)" as orderDB
+
+member -> lookupUI : Cung cấp SĐT hoặc giơ mã QR thẻ hội viên trước camera PC/điện thoại
+alt Quét mã QR qua camera (html5-qrcode)
+  cashier -> lookupUI : Bấm "Quét QR hội viên"
+  lookupUI -> lookupUI : Mở luồng camera Web & giải mã QR (card_code)
+  opt Camera bị từ chối quyền hoặc thiết bị không có camera
+    lookupUI --> cashier : Thông báo không truy cập được camera, gợi ý nhập SĐT bằng bàn phím
+    cashier -> lookupUI : Nhập SĐT / card_code thủ công
+  end
+else Nhập SĐT trực tiếp bằng bàn phím
+  cashier -> lookupUI : Nhập SĐT khách hàng & nhấn Enter
+end
+
+lookupUI -> custCtrl : GET /api/v1/pos/customers/lookup?query={phoneOrCardCode}
+custCtrl -> custSvc : lookupMember(query)
+custSvc -> custDB : Tìm theo phone UNIQUE hoặc card_code (chỉ mục tối ưu <= 1s)
+custDB --> custSvc : Bản ghi khách hàng (hoặc rỗng)
+
+alt Tìm thấy hội viên
+  custSvc -> tierDB : Lấy thông tin hạng thẻ theo tier_id (STANDARD / ELITE / VIP)
+  tierDB --> custSvc : Thông tin hạng thẻ
+  custSvc -> loyaltyDB : Lấy point_balance theo customer_id
+  loyaltyDB --> custSvc : Số dư điểm thưởng hiện có
+
+  custSvc --> custCtrl : MemberProfileDTO {customer_id, full_name, phone, tier_code, point_balance}
+  custCtrl --> lookupUI : HTTP 200 OK (thời gian phản hồi <= 1s)
+  lookupUI --> cashier : Hiển thị tên, hạng thẻ (STANDARD/ELITE/VIP) & điểm hiện có
+
+  cashier -> lookupUI : Xác nhận gắn hội viên vào đơn hàng DRAFT hiện tại
+  lookupUI -> custCtrl : PATCH /api/v1/pos/orders/{orderId}/customer {customer_id}
+  custCtrl -> custSvc : attachCustomerToOrder(orderId, customerId)
+  custSvc -> orderDB : UPDATE orders SET customer_id = ? WHERE order_id = ? AND status = 'DRAFT'
+  orderDB --> custSvc : Đã cập nhật đơn DRAFT
+  custSvc --> custCtrl : Xác nhận gắn hội viên & kích hoạt lại giá Tier 2
+  custCtrl --> lookupUI : HTTP 200 OK
+  lookupUI --> cashier : Hiển thị huy hiệu hội viên trên giỏ hàng (áp dụng giá Tier 2 nếu đủ điều kiện)
+else Không tìm thấy hội viên
+  custSvc --> custCtrl : Trả về null / 404 Not Found (MS14: Không tìm thấy hội viên)
+  custCtrl --> lookupUI : HTTP 404 + mã thông báo MS14
+  lookupUI --> cashier : Hiển thị "Không tìm thấy hội viên"\nGợi ý: [Đăng ký nhanh 5s (POS-UC03)] hoặc [Tiếp tục giá bán lẻ Tier 1]
+end
+
+@enduml

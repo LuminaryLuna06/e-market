@@ -1,0 +1,87 @@
+@startuml
+title EPIC-03 | DM-UC02: Xem danh sach va chi tiet danh muc (BaseCrudLayout)
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quan ly danh muc / Quan ly chi nhanh\n(StoreManager / BranchReadOnly)" as user
+boundary "CatalogListView\n(BaseCrudLayout - 20 dong/trang)" as listUI
+boundary "RecordDetailPopup\n(Read-only Detail)" as detailUI
+control "CatalogQueryController" as ctrl
+control "AuthorizationService" as authSvc
+entity "UserAccount\n(user_accounts)" as userEnt
+entity "Product / Category\n(products / categories)" as catEnt
+
+note over listUI, ctrl
+  Luu y truy vet danh so UC:
+  - Form-No.4-CD-Epic3-v2: DM-UC01 = Tao moi, DM-UC02 = Xem danh sach/chi tiet.
+  - README.md (ban cu): dao nguoc DM-UC01 = Xem, DM-UC02 = Them moi.
+  So do nay bam theo chuan Form-No.4-CD-Epic3-v2 (DM-UC02: xem danh sach & chi tiet).
+end note
+
+user -> listUI : Truy cap man hinh Danh muc (tab San pham / Nganh hang)
+listUI -> ctrl : GET /api/v1/catalog/{type}?page=1&size=20&status=ACTIVE
+ctrl -> authSvc : checkReadPermission(token)
+authSvc -> userEnt : findById(userId)
+userEnt --> authSvc : UserAccount (role)
+authSvc --> ctrl : authorized, isReadOnly
+
+alt Loi quyen truy cap
+  ctrl --> listUI : 403 Forbidden
+  listUI --> user : Thong bao khong co quyen xem danh muc
+else Du quyen xem (StoreManager CRUD hoac Branch Read-only)
+  ctrl -> catEnt : findPaged(catalogType, status=ACTIVE, page=1, limit=20)
+  alt Mat ket noi CSDL
+    catEnt --> ctrl : DBException
+    ctrl --> listUI : 500 Internal Error (MS01)
+    listUI --> user : Hien thi bang trong & thong bao MS01 (Mat ket noi may chu)
+  else Truy van thanh cong
+    catEnt --> ctrl : pagedRecords (items, totalCount, totalPages)
+    ctrl --> listUI : 200 OK (data, pagination=20/trang, permissions)
+    alt Tai khoan cap Chi nhanh (Read-only)
+      listUI --> user : Hien thi danh sach BaseCrudLayout & an cac nut Them/Import/Sua/Xoa
+    else Tai khoan Quan ly danh muc (StoreManager)
+      listUI --> user : Hien thi danh sach BaseCrudLayout & day du nut CRUD
+    end
+  end
+end
+
+opt Tim kiem / Loc / Chuyen trang (tu khoa, ma vach, nganh hang, trang thai)
+  opt Quet ma vach tim kiem bang camera (html5-qrcode)
+    user -> listUI : Mo camera & quet ma SKU/Barcode
+    listUI -> listUI : Giai ma ma vach & dien vao o tim kiem
+  end
+  user -> listUI : Nhap dieu kien loc / chon trang & nhan Tim kiem
+  listUI -> ctrl : GET /api/v1/catalog/{type}?keyword=...&categoryId=...&status=...&page=k&size=20
+  ctrl -> catEnt : searchPaged(filters, page=k, limit=20)
+  alt Khong co du lieu phu hop
+    catEnt --> ctrl : emptyList (totalCount=0)
+    ctrl --> listUI : 200 OK (items=[], MS02)
+    listUI --> user : Hien thi bang trong & MS02 (Khong tim thay du lieu phu hop)
+  else Tim thay ket qua
+    catEnt --> ctrl : matchedRecords (items, totalCount)
+    ctrl --> listUI : 200 OK (items, pagination)
+    listUI --> user : Cap nhat bang ket qua (20 dong/trang)
+  end
+end
+
+opt Xem chi tiet mot ban ghi
+  user -> listUI : Nhan vao dong ban ghi / nut "Xem chi tiet"
+  listUI -> ctrl : GET /api/v1/catalog/{type}/{id}
+  ctrl -> authSvc : checkReadPermission(token)
+  authSvc --> ctrl : authorized = true
+  ctrl -> catEnt : findDetailById(catalogType, id)
+  alt Mat ket noi hoac khong tim thay ban ghi
+    catEnt --> ctrl : null / DBException
+    ctrl --> listUI : 404 Not Found / 500 (MS01)
+    listUI --> user : Hien thi canh bao MS01 / Khong tim thay ban ghi
+  else Lay chi tiet thanh cong
+    catEnt --> ctrl : fullRecord (code, name, category, unit, price, barcode, status, version, timestamps)
+    ctrl --> detailUI : 200 OK (fullRecord)
+    detailUI --> user : Hien thi popup chi tiet ban ghi (RecordDetailPopup)
+  end
+end
+
+@enduml

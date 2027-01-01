@@ -1,0 +1,161 @@
+@startuml
+title EPIC-04 | UC-01: Tra cứu thông tin hàng hóa tại giao diện Kiosk Web (No Login)
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Khách vãng lai" as guest
+boundary "KioskWebUI\n(/kiosk - PC/Smartphone)" as kioskUI
+boundary "CameraScannerBoundary\n(html5-qrcode)" as camUI
+boundary "KioskApiGateway\n(Rate Limit 30 req/phút/IP)" as apiGw
+control "KioskController" as kioskCtrl
+control "KioskProductService" as kioskSvc
+control "KioskProductDTOMapper" as dtoMapper
+entity "RateLimitStore\n(IP Counter Cache)" as rateCache
+entity "SQL Server (eMarketDB)\n[stores, products, product_batches]" as db
+
+note over kioskUI
+  Chế độ Stateless Guest (No Login):
+  Không đăng nhập, không lưu cookie/PII.
+  100% Web trên PC/Laptop & Smartphone.
+end note
+
+guest -> kioskUI : Mở trang tra cứu Kiosk Web (/kiosk)
+activate kioskUI
+kioskUI -> apiGw : HTTP GET /api/v1/kiosk/stores (Read-only)
+activate apiGw
+apiGw -> rateCache : Kiểm tra hạn mức theo IP (30 req/phút)
+activate rateCache
+rateCache --> apiGw : Hợp lệ
+deactivate rateCache
+apiGw -> kioskCtrl : getActiveStores()
+activate kioskCtrl
+kioskCtrl -> kioskSvc : listActiveStores()
+activate kioskSvc
+kioskSvc -> db : SELECT store_id, store_name FROM stores WHERE status = 'ACTIVE'
+activate db
+db --> kioskSvc : Danh sách chi nhánh
+deactivate db
+kioskSvc --> kioskCtrl : Danh sách chi nhánh
+deactivate kioskSvc
+kioskCtrl --> apiGw : HTTP 200 OK
+deactivate kioskCtrl
+apiGw --> kioskUI : Danh sách chi nhánh
+deactivate apiGw
+kioskUI --> guest : Hiển thị màn chờ Standby & chọn chi nhánh (store_id)
+
+alt Nhập từ khóa / mã SKU bằng bàn phím hoặc màn cảm ứng
+  guest -> kioskUI : Nhập tên sản phẩm / SKU / Barcode & bấm Tìm kiếm
+else Quét mã bằng camera thiết bị (PC/Smartphone)
+  guest -> kioskUI : Chọn chức năng Quét mã qua camera
+  kioskUI -> camUI : Kích hoạt camera trình duyệt (html5-qrcode)
+  activate camUI
+  guest -> camUI : Đưa mã vạch / QR sản phẩm vào khung hình
+  camUI --> kioskUI : Trả chuỗi mã SKU / Barcode đã giải mã
+  deactivate camUI
+end
+
+kioskUI -> kioskUI : Đặt lại bộ đếm không tương tác (reset 45 giây)
+kioskUI -> apiGw : HTTP GET /api/v1/kiosk/products?q={keyword}&storeId={store_id}
+activate apiGw
+apiGw -> rateCache : Kiểm tra & tăng bộ đếm request theo IP (cửa sổ 60s)
+activate rateCache
+
+alt Vượt giới hạn tần suất (> 30 req/phút/IP)
+  rateCache --> apiGw : Vượt ngưỡng (limit exceeded)
+  deactivate rateCache
+  apiGw --> kioskUI : HTTP 429 Too Many Requests
+  deactivate apiGw
+  kioskUI --> guest : Thông báo tạm giới hạn lượt tra cứu, vui lòng thử lại sau
+else Trong hạn mức (<= 30 req/phút/IP)
+  rateCache --> apiGw : Hợp lệ (cho phép đi tiếp)
+  deactivate rateCache
+  apiGw -> kioskCtrl : searchProducts(keyword, storeId)
+  activate kioskCtrl
+  kioskCtrl -> kioskSvc : searchByStore(keyword, storeId)
+  activate kioskSvc
+  kioskSvc -> db : Truy vấn products (giá chi nhánh, vị trí kệ, xuất xứ) + lô còn tồn\nhết hạn sớm nhất từ product_batches (ORDER BY expiry_date ASC - FEFO)
+  activate db
+
+  alt Không tìm thấy sản phẩm khớp từ khóa / mã
+    db --> kioskSvc : Rỗng (0 bản ghi)
+    deactivate db
+    kioskSvc --> kioskCtrl : [] (Không tìm thấy)
+    deactivate kioskSvc
+    kioskCtrl --> apiGw : HTTP 404 Not Found
+    deactivate kioskCtrl
+    apiGw --> kioskUI : Phản hồi không có kết quả
+    deactivate apiGw
+    kioskUI --> guest : Hiển thị "Không tìm thấy sản phẩm" & gợi ý tìm lại
+  else Tìm thấy sản phẩm
+    db --> kioskSvc : Bản ghi sản phẩm & HSD lô gần nhất (FEFO)
+    deactivate db
+    kioskSvc -> dtoMapper : toKioskProductDTO(rawProducts)
+    activate dtoMapper
+    note right of dtoMapper
+      Bảo mật dữ liệu nội bộ:
+      Chỉ giữ giá bán (list/member/bulk),
+      min_bulk_quantity, vị trí kệ, xuất xứ, HSD FEFO.
+      TUYỆT ĐỐI ẨN unit_cost & tồn kho nội bộ
+      (qty_remaining, quantity_on_hand).
+    end note
+    dtoMapper --> kioskSvc : KioskProductDTO[]
+    deactivate dtoMapper
+    kioskSvc --> kioskCtrl : KioskProductDTO[]
+    deactivate kioskSvc
+    kioskCtrl --> apiGw : HTTP 200 OK (JSON, phản hồi < 2s)
+    deactivate kioskCtrl
+    apiGw --> kioskUI : Trả dữ liệu KioskProductDTO[]
+    deactivate apiGw
+    kioskUI --> guest : Hiển thị giá chi nhánh (store_id), giá thành viên/sỉ,\nvị trí kệ, xuất xứ & HSD lô gần nhất (FEFO)
+
+    opt Khách chọn xem chi tiết 1 sản phẩm
+      guest -> kioskUI : Chạm chọn sản phẩm trong danh sách
+      kioskUI -> kioskUI : Reset bộ đếm không tương tác (45 giây)
+      kioskUI -> apiGw : HTTP GET /api/v1/kiosk/products/{code}?storeId={store_id}
+      activate apiGw
+      apiGw -> rateCache : Kiểm tra hạn mức theo IP (30 req/phút)
+      activate rateCache
+      alt Vượt giới hạn (> 30 req/phút/IP)
+        rateCache --> apiGw : Vượt ngưỡng
+        deactivate rateCache
+        apiGw --> kioskUI : HTTP 429 Too Many Requests
+        deactivate apiGw
+        kioskUI --> guest : Thông báo tạm giới hạn lượt tra cứu
+      else Hợp lệ
+        rateCache --> apiGw : Cho phép
+        deactivate rateCache
+        apiGw -> kioskCtrl : getProductDetail(code, storeId)
+        activate kioskCtrl
+        kioskCtrl -> kioskSvc : getDetailByCode(code, storeId)
+        activate kioskSvc
+        kioskSvc -> db : Lấy chi tiết sản phẩm & HSD gần nhất (FEFO)
+        activate db
+        db --> kioskSvc : Bản ghi chi tiết
+        deactivate db
+        kioskSvc -> dtoMapper : toKioskProductDTO(product)
+        activate dtoMapper
+        dtoMapper --> kioskSvc : KioskProductDTO (đã ẩn giá vốn & tồn nội bộ)
+        deactivate dtoMapper
+        kioskSvc --> kioskCtrl : KioskProductDTO
+        deactivate kioskSvc
+        kioskCtrl --> apiGw : HTTP 200 OK
+        deactivate kioskCtrl
+        apiGw --> kioskUI : Chi tiết sản phẩm công khai
+        deactivate apiGw
+        kioskUI --> guest : Hiển thị đầy đủ thông tin sản phẩm (không lộ tồn/giá vốn)
+      end
+    end
+  end
+end
+
+group Tự động đặt lại phiên sau 45 giây không tương tác (Inactivity Timeout)
+  kioskUI -> kioskUI : Đếm ngược 45 giây (useInactivityTimer(45000)) không có thao tác
+  kioskUI -> kioskUI : Xóa sạch từ khóa, lịch sử tra cứu & state cục bộ
+  kioskUI --> guest : Đưa màn hình về trạng thái chờ Standby
+end
+
+deactivate kioskUI
+@enduml

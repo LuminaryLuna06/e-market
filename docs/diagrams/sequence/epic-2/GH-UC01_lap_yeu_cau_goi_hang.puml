@@ -1,0 +1,104 @@
+@startuml
+title GH-UC01: Lập yêu cầu gọi hàng từ cửa hàng đến kho nguồn
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Nhân viên cửa hàng\n(StoreStaff / StoreManager)" as staff
+boundary "ReplenishmentRequestUI\n(Web Form Gọi hàng)" as ui
+control "ReplenishmentController\n(/api/v1/inventory/replenishments)" as ctrl
+control "ReplenishmentService" as svc
+entity "inventory_balances" as balDB
+entity "inventory_policies" as polDB
+entity "stock_alerts" as alertDB
+entity "store_replenishment_requests" as reqDB
+entity "store_replenishment_items" as itemDB
+entity "warehouses" as whDB
+
+staff -> ui : Mở màn hình Lập yêu cầu gọi hàng\n(chọn thủ công hoặc từ gợi ý LOW_STOCK)
+activate ui
+
+opt Gọi hàng theo gợi ý cảnh báo LOW_STOCK / OUT_OF_STOCK
+    ui -> ctrl : GET /api/v1/inventory/alerts?status=PENDING&store_id={storeId}
+    activate ctrl
+    ctrl -> svc : getLowStockSuggestions(storeId)
+    activate svc
+    svc -> alertDB : SELECT cảnh báo LOW_STOCK, OUT_OF_STOCK\nchưa xử lý tại kho cửa hàng
+    activate alertDB
+    alertDB --> svc : Danh sách sản phẩm chạm ngưỡng
+    deactivate alertDB
+    svc -> polDB : SELECT min_qty, max_qty, reorder_point\ntheo (warehouse_id, product_id)
+    activate polDB
+    polDB --> svc : Ngưỡng tồn kho hiện tại
+    deactivate polDB
+    svc -> balDB : SELECT quantity_on_hand, quantity_reserved, quantity_available
+    activate balDB
+    balDB --> svc : Số liệu tồn kho cửa hàng
+    deactivate balDB
+    svc --> ctrl : Danh sách gợi ý + SL đề xuất = max_qty - quantity_available
+    deactivate svc
+    ctrl --> ui : 200 OK (suggestedItems)
+    deactivate ctrl
+    ui --> staff : Tự động điền danh sách mặt hàng gợi ý
+end
+
+staff -> ui : Chọn kho nguồn (CENTRAL / kho điều phối),\nnhập danh sách SKU, qty_requested, ghi chú
+staff -> ui : Chọn "Lưu nháp (DRAFT)" hoặc "Gửi duyệt (PENDING_APPROVAL)"
+
+ui -> ui : Kiểm tra dữ liệu cơ bản\n(kho nguồn != kho nhận, qty_requested > 0, không trùng SKU)
+
+alt Dữ liệu đầu vào không hợp lệ
+    ui --> staff : Hiển thị lỗi nhập liệu (MS01: số lượng phải > 0 / thiếu kho nguồn)
+else Dữ liệu hợp lệ
+    ui -> ctrl : POST /api/v1/inventory/replenishments\n{requesting_store_id, supplying_warehouse_id, items[], submitNow}
+    activate ctrl
+    ctrl -> svc : createReplenishmentRequest(dto, currentUser)
+    activate svc
+
+    svc -> whDB : SELECT kho nguồn & kho cửa hàng (kiểm tra status = ACTIVE)
+    activate whDB
+    whDB --> svc : Thông tin 2 kho
+    deactivate whDB
+
+    alt Kho nguồn không tồn tại, INACTIVE hoặc trùng kho nhận
+        svc --> ctrl : Throw BadRequestException (MS04)
+        ctrl --> ui : 400 Bad Request
+        ui --> staff : Hiển thị lỗi kho nguồn không hợp lệ
+    else Kho hợp lệ
+        svc -> balDB : Tham khảo quantity_available hiện tại ở kho nguồn\n(chỉ hiển thị tham chiếu, chưa giữ chỗ)
+        activate balDB
+        balDB --> svc : Tồn khả dụng tham chiếu
+        deactivate balDB
+
+        alt Chế độ Lưu nháp (submitNow = false)
+            svc -> reqDB : INSERT store_replenishment_requests\n(status = 'DRAFT', created_by = currentUser.id)
+            activate reqDB
+            reqDB --> svc : request_id, request_code
+            deactivate reqDB
+        else Chế độ Gửi duyệt ngay (submitNow = true)
+            svc -> reqDB : INSERT store_replenishment_requests\n(status = 'PENDING_APPROVAL', created_by = currentUser.id, submitted_at = NOW)
+            activate reqDB
+            reqDB --> svc : request_id, request_code
+            deactivate reqDB
+        end
+
+        loop Từng dòng sản phẩm trong items[]
+            svc -> itemDB : INSERT store_replenishment_items\n(request_id, product_id, qty_requested, qty_approved = 0, qty_fulfilled = 0)
+            activate itemDB
+            itemDB --> svc : Đã lưu dòng hàng
+            deactivate itemDB
+        end
+
+        svc --> ctrl : ReplenishmentRequestDTO (DRAFT / PENDING_APPROVAL)
+        ctrl --> ui : 201 Created
+        ui --> staff : Hiển thị mã phiếu gọi hàng & trạng thái thành công\n(MS02: Lưu/Gửi yêu cầu gọi hàng thành công)
+    end
+    deactivate svc
+    deactivate ctrl
+end
+
+deactivate ui
+@enduml

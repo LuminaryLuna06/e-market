@@ -1,0 +1,85 @@
+@startuml
+title POS-UC08: Hủy đơn (Void Bill) / Xóa món giá trị lớn (> 500.000đ) với PIN Quản lý ca
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Nhân viên thu ngân" as cashier
+actor "Quản lý ca" as manager
+
+boundary "Màn hình Đơn hàng & Popup PIN\n(PosOrderUI / ConfirmPinDialog)" as posUI
+
+control "AuthController" as authCtrl
+control "PosOrderController" as orderCtrl
+control "AuthService" as authSvc
+control "PosOrderService" as orderSvc
+
+entity "Orders & Items DB\n(orders, order_items)" as orderDB
+entity "UserAccounts DB\n(user_accounts)" as userDB
+entity "AuditLogs DB\n(audit_logs - Append-only)" as auditDB
+
+cashier -> posUI : Chọn "Xóa dòng hàng" hoặc "Hủy toàn bộ đơn (Void Bill)"
+posUI -> orderCtrl : GET /api/v1/pos/orders/{orderId}/status-check
+orderCtrl -> orderSvc : checkOrderEditable(orderId)
+orderSvc -> orderDB : Đọc trạng thái đơn hàng & giá trị dòng hàng cần xóa
+orderDB --> orderSvc : status, line_total
+
+alt Đơn hàng đã COMPLETED hoặc PAID (Tính bất biến)
+  orderSvc --> orderCtrl : Từ chối 403/409 (MS22: Cấm xóa/hủy hóa đơn đã hoàn tất)
+  orderCtrl --> posUI : HTTP 409 Conflict + mã lỗi MS22
+  posUI --> cashier : Chặn tuyệt đối thao tác (hóa đơn COMPLETED là bất biến)
+
+else Đơn hàng đang ở trạng thái DRAFT
+  alt Xóa 1 món có giá trị <= 500.000 VNĐ
+    orderSvc -> orderDB : DELETE order_items WHERE order_item_id = ? & tính lại total_amount
+    orderDB --> orderSvc : Đã cập nhật giỏ hàng DRAFT
+    orderSvc --> orderCtrl : OrderDraftDTO mới
+    orderCtrl --> posUI : HTTP 200 OK
+    posUI --> cashier : Cập nhật lại giỏ hàng (không yêu cầu PIN Quản lý ca)
+
+  else Void Bill toàn bộ đơn DRAFT hoặc xóa món giá trị lớn (> 500.000 VNĐ)
+    orderSvc --> orderCtrl : Yêu cầu xác thực PIN Quản lý ca (MANAGER_OVERRIDE_REQUIRED)
+    orderCtrl --> posUI : HTTP 200 {requiresManagerPin: true}
+    posUI --> cashier : Mở popup Web ConfirmPinDialog (yêu cầu mã PIN + lý do, KHÔNG quẹt thẻ vật lý)
+
+    manager -> posUI : Trực tiếp nhập mã PIN (4-6 số) và lý do hủy/xóa trên popup Web
+    alt Để trống lý do hủy/xóa
+      posUI --> manager : Báo bắt buộc nhập lý do trước khi xác nhận (MS03)
+    else Đã nhập PIN và lý do
+      posUI -> authCtrl : POST /api/v1/auth/verify-pin {pin, store_id, action}
+      authCtrl -> authSvc : verifyManagerPin(pin, storeId)
+      authSvc -> userDB : Lấy danh sách StoreManager/SuperAdmin của chi nhánh & pin_hash
+      userDB --> authSvc : Bản ghi pin_hash (bcrypt)
+      authSvc -> authSvc : Đối chiếu bcrypt.compare(pin, pin_hash)
+
+      alt Mã PIN sai hoặc không đủ quyền Quản lý ca
+        authSvc -> auditDB : INSERT audit_logs (action='OVERRIDE_PIN_FAILED', target_entity='Order', reason)
+        auditDB --> authSvc : Đã ghi vết bảo mật
+        authSvc --> authCtrl : Trả lỗi 401 Unauthorized (MS23: Mã PIN Quản lý ca không chính xác)
+        authCtrl --> posUI : HTTP 401 + mã lỗi MS23
+        posUI --> manager : Báo sai PIN, từ chối hủy đơn / xóa món
+      else Mã PIN hợp lệ (trả override_token ngắn hạn + manager_id)
+        authSvc --> authCtrl : Xác thực thành công {approvedBy: manager_id, overrideToken}
+        authCtrl --> posUI : HTTP 200 OK
+
+        posUI -> orderCtrl : POST /api/v1/pos/orders/{orderId}/void (hoặc DELETE item)\n{overrideToken, reason, itemId?}
+        orderCtrl -> orderSvc : executeVoidOrDelete(orderId, managerId, reason, itemId?)
+        group $transaction (Cập nhật đơn DRAFT + ghi Audit Log bất biến)
+          orderSvc -> orderDB : Nếu Void Bill: UPDATE orders SET status='CANCELLED', void_reason=?, void_approved_by=?\nNếu xóa món: DELETE order_items & tính lại total_amount
+          orderDB --> orderSvc : Đã cập nhật thành công
+          orderSvc -> auditDB : INSERT audit_logs (append-only: action='VOID_ORDER'/'DELETE_HIGH_VALUE_ITEM',\ntarget_entity='Order', target_id=orderId, actor_id=cashierId, approved_by=managerId, reason)
+          auditDB --> orderSvc : Đã lưu nhật ký kiểm toán bất biến
+        end
+
+        orderSvc --> orderCtrl : Kết quả thành công
+        orderCtrl --> posUI : HTTP 200 OK + mã thông báo MS01
+        posUI --> cashier : Đóng popup, cập nhật màn hình POS (đơn đã CANCELLED hoặc đã xóa món)
+        posUI --> manager : Xác nhận thao tác đã được ghi nhận vào Audit Log
+      end
+    end
+  end
+end
+
+@enduml

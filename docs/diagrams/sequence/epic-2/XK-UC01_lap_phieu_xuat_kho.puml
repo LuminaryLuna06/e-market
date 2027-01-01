@@ -1,0 +1,142 @@
+@startuml
+title XK-UC01 (XK-UC-1): Lập phiếu xuất kho & Gợi ý lô xuất theo FEFO
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Thủ kho\n(WarehouseStaff)" as staff
+actor "Quản lý kho\n(WarehouseManager)" as mgr
+boundary "GoodsIssueUI\n(Web Form Lập phiếu xuất kho)" as ui
+boundary "AlertNotificationUI\n(Socket.IO Toast / Bell)" as notifyUI
+control "GoodsIssueController\n(/api/v1/inventory/issues)" as ctrl
+control "GoodsIssueService" as svc
+control "AlertsGateway\n(Socket.IO)" as ws
+entity "inventory_balances" as balDB
+entity "product_batches" as batchDB
+entity "store_replenishment_requests" as reqDB
+entity "stock_transfers" as tfDB
+entity "goods_issues" as giDB
+entity "goods_issue_items" as giiDB
+entity "audit_logs" as auditDB
+
+staff -> ui : Mở màn hình Lập phiếu xuất kho\n(chọn lý do: gọi hàng / điều chuyển nội bộ / trả NCC)
+activate ui
+
+opt Xuất theo yêu cầu gọi hàng hoặc điều chuyển nội bộ
+    ui -> ctrl : GET /api/v1/inventory/transfers?status=DRAFT\n(hoặc GET /api/v1/inventory/replenishments?status=APPROVED)
+    activate ctrl
+    ctrl -> svc : getPendingOutboundSources(warehouseId)
+    activate svc
+    svc -> tfDB : SELECT phiếu điều chuyển DRAFT tại kho nguồn
+    activate tfDB
+    tfDB --> svc : transfers[]
+    deactivate tfDB
+    svc -> reqDB : SELECT yêu cầu gọi hàng APPROVED
+    activate reqDB
+    reqDB --> svc : requests[]
+    deactivate reqDB
+    svc --> ctrl : Danh sách chứng từ nguồn
+    deactivate svc
+    ctrl --> ui : 200 OK
+    deactivate ctrl
+    ui --> staff : Tự động điền kho nhận & danh sách SKU cần xuất
+end
+
+staff -> ui : Nhập/chọn sản phẩm và số lượng yêu cầu xuất (qty_issued)
+ui -> ctrl : GET /api/v1/inventory/batches/fefo-suggest?warehouse_id={wh}&product_id={pid}&qty={qty}
+activate ctrl
+ctrl -> svc : suggestFefoBatches(warehouseId, productId, qty)
+activate svc
+svc -> balDB : SELECT quantity_on_hand, quantity_reserved, quantity_available
+activate balDB
+balDB --> svc : Tồn kho khả dụng hiện tại
+deactivate balDB
+svc -> batchDB : SELECT batch_id, batch_no, expiry_date, qty_remaining\nFROM product_batches\nWHERE warehouse_id, product_id AND qty_remaining > 0\nORDER BY expiry_date ASC, batch_id ASC (FEFO)
+activate batchDB
+batchDB --> svc : Danh sách lô sắp hết hạn trước
+deactivate batchDB
+svc --> ctrl : Gợi ý phân bổ lô FEFO + cảnh báo nếu thiếu tồn
+deactivate svc
+ctrl --> ui : 200 OK (fefoPlan[])
+deactivate ctrl
+ui --> staff : Hiển thị các lô gợi ý theo thứ tự FEFO (gần hết hạn trước)
+
+staff -> ui : Xác nhận danh sách lô & nhấn "Lưu nháp (DRAFT)" hoặc "Gửi duyệt (PENDING_APPROVAL)"
+
+ui -> ui : Validate client (qty_issued > 0, chọn đủ batch_no, kho nguồn hợp lệ)
+
+alt Dữ liệu nhập chưa hợp lệ
+    ui --> staff : Hiển thị lỗi kiểm tra dữ liệu (MS01)
+else Gửi yêu cầu tạo phiếu xuất
+    ui -> ctrl : POST /api/v1/inventory/issues\n{warehouse_id, dest_warehouse_id?, issue_type, ref_id?, items[], submitNow}
+    activate ctrl
+    ctrl -> svc : createGoodsIssue(dto, currentUser)
+    activate svc
+
+    svc -> balDB : Kiểm tra sơ bộ quantity_available (không âm tại thời điểm lập)
+    activate balDB
+    balDB --> svc : quantity_available
+    deactivate balDB
+
+    alt Tổng qty_issued vượt quá tồn khả dụng hiện tại (với xuất trả NCC/xuất không giữ chỗ)
+        svc --> ctrl : Throw UnprocessableEntityException\n(MS08: Kho nguồn không đủ tồn khả dụng để lập phiếu xuất)
+        ctrl --> ui : 422 Unprocessable Entity
+        ui --> staff : Cảnh báo vượt tồn khả dụng, yêu cầu điều chỉnh SL
+    else Đủ điều kiện lập phiếu
+        group BEGIN $transaction
+            alt submitNow == true
+                svc -> giDB : INSERT goods_issues\n(issue_code, warehouse_id, dest_warehouse_id, issue_type,\nstatus = 'PENDING_APPROVAL', created_by = currentUser.id, submitted_at = NOW)
+                activate giDB
+                giDB --> svc : issue_id, issue_code
+                deactivate giDB
+            else submitNow == false
+                svc -> giDB : INSERT goods_issues\n(issue_code, warehouse_id, dest_warehouse_id, issue_type,\nstatus = 'DRAFT', created_by = currentUser.id)
+                activate giDB
+                giDB --> svc : issue_id, issue_code
+                deactivate giDB
+            end
+
+            loop Từng dòng lô xuất trong items[]
+                svc -> giiDB : INSERT goods_issue_items\n(issue_id, product_id, qty_issued, batch_no, expiry_date, unit_cost)
+                activate giiDB
+                giiDB --> svc : OK
+                deactivate giiDB
+            end
+
+            svc -> auditDB : INSERT audit_logs (action = 'CREATE_GOODS_ISSUE', target_id = issue_id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+
+            note right of giDB
+                LƯU Ý NGHIỆP VỤ:
+                Chưa trừ tồn kho khi lập phiếu (DRAFT / PENDING_APPROVAL).
+                Tồn kho chỉ trừ khi xác nhận xuất hàng thực tế (ISSUED).
+            end note
+
+            svc -> svc : COMMIT $transaction
+        end
+
+        opt submitNow == true
+            svc -> ws : emit('issue:pending_approval', {issueId, issueCode, warehouseId})
+            activate ws
+            ws -> notifyUI : Đẩy thông báo phiếu xuất mới chờ duyệt 4 mắt
+            activate notifyUI
+            notifyUI --> mgr : Hiển thị badge / toast phiếu xuất chờ duyệt
+            deactivate notifyUI
+            deactivate ws
+        end
+
+        svc --> ctrl : GoodsIssueDTO (DRAFT / PENDING_APPROVAL)
+        ctrl --> ui : 201 Created
+        ui --> staff : Hiển thị mã phiếu xuất kho & trạng thái thành công (MS02)
+    end
+    deactivate svc
+    deactivate ctrl
+end
+
+deactivate ui
+@enduml

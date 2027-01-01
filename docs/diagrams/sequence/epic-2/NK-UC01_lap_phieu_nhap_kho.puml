@@ -1,0 +1,105 @@
+@startuml
+title NK-UC01 (UC-1): Lập phiếu nhập kho (DRAFT) — Chưa cộng tồn kho
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Thủ kho\n(WarehouseStaff)" as staff
+boundary "GoodsReceiptUI\n(Web Form Lập phiếu nhập)" as ui
+control "GoodsReceiptController\n(/api/v1/inventory/receipts)" as ctrl
+control "GoodsReceiptService" as svc
+entity "suppliers" as supDB
+entity "warehouses" as whDB
+entity "products" as prodDB
+entity "goods_receipts" as grDB
+entity "goods_receipt_items" as griDB
+
+staff -> ui : Mở màn hình Tạo phiếu nhập kho mới
+activate ui
+ui -> ctrl : GET /api/v1/catalog/suppliers?status=ACTIVE\n& GET /api/v1/inventory/warehouses?status=ACTIVE
+activate ctrl
+ctrl -> svc : getFormMasterData()
+activate svc
+svc -> supDB : SELECT danh sách NCC ACTIVE
+activate supDB
+supDB --> svc : suppliers[]
+deactivate supDB
+svc -> whDB : SELECT danh sách kho ACTIVE
+activate whDB
+whDB --> svc : warehouses[]
+deactivate whDB
+svc --> ctrl : Master data
+deactivate svc
+ctrl --> ui : 200 OK
+deactivate ctrl
+ui --> staff : Hiển thị form chọn kho nhập, NCC và bảng dòng hàng
+
+staff -> ui : Chọn kho nhập, chọn NCC,\nnhập sản phẩm (gõ SKU/quét barcode camera), số lượng,\nđơn giá nhập, số lô (batch_no) và hạn sử dụng (expiry_date)
+staff -> ui : Nhấn "Lưu phiếu nháp (DRAFT)"
+
+ui -> ui : Validate client (qty_ordered > 0, unit_cost >= 0,\nbatch_no không rỗng, expiry_date > hôm nay nếu hàng có HSD)
+
+alt Dữ liệu trên form chưa hợp lệ
+    ui --> staff : Hiển thị cảnh báo lỗi trường dữ liệu (MS01)
+else Dữ liệu hợp lệ
+    ui -> ctrl : POST /api/v1/inventory/receipts\n{warehouse_id, supplier_id, note, items[{product_id, qty_ordered, unit_cost, batch_no, expiry_date}]}
+    activate ctrl
+    ctrl -> svc : createDraftReceipt(dto, currentUser)
+    activate svc
+
+    svc -> supDB : Kiểm tra supplier_id tồn tại & ACTIVE
+    activate supDB
+    supDB --> svc : Thông tin NCC
+    deactivate supDB
+
+    svc -> whDB : Kiểm tra warehouse_id tồn tại & ACTIVE
+    activate whDB
+    whDB --> svc : Thông tin kho nhận
+    deactivate whDB
+
+    svc -> prodDB : Kiểm tra tất cả product_id tồn tại & ACTIVE
+    activate prodDB
+    prodDB --> svc : Danh sách sản phẩm hợp lệ
+    deactivate prodDB
+
+    alt NCC, kho hoặc sản phẩm không hợp lệ / INACTIVE
+        svc --> ctrl : Throw BadRequestException (MS04)
+        ctrl --> ui : 400 Bad Request
+        ui --> staff : Thông báo dữ liệu danh mục không hợp lệ
+    else Tất cả danh mục hợp lệ
+        group BEGIN $transaction
+            svc -> grDB : INSERT goods_receipts\n(receipt_code, warehouse_id, supplier_id,\nstatus = 'DRAFT', created_by = currentUser.id)
+            activate grDB
+            grDB --> svc : receipt_id, receipt_code
+            deactivate grDB
+
+            loop Từng dòng hàng trong items[]
+                svc -> griDB : INSERT goods_receipt_items\n(receipt_id, product_id, qty_ordered, qty_received = 0,\nunit_cost, batch_no, expiry_date)
+                activate griDB
+                griDB --> svc : Đã lưu dòng nhập kho
+                deactivate griDB
+            end
+
+            note right of grDB
+                LƯU Ý NGHIỆP VỤ:
+                Phiếu ở trạng thái DRAFT TUYỆT ĐỐI
+                chưa cộng tồn kho vào inventory_balances
+                hay product_batches (chỉ cộng khi RECEIVED).
+            end note
+
+            svc -> svc : COMMIT $transaction
+        end
+
+        svc --> ctrl : GoodsReceiptDTO (status = 'DRAFT')
+        ctrl --> ui : 201 Created
+        ui --> staff : Hiển thị mã phiếu nhập DRAFT\n(MS02: Lập phiếu nhập kho thành công)
+    end
+    deactivate svc
+    deactivate ctrl
+end
+
+deactivate ui
+@enduml

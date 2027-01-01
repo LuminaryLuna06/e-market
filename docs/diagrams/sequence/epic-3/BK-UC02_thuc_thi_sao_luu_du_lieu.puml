@@ -1,0 +1,132 @@
+@startuml
+title EPIC-03 | BK-UC02: Thuc thi sao luu du lieu online (Daily Backup & Manual)
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Bo lap lich\n(Cron Scheduler)" as scheduler
+actor "Quan tri he thong\n(SystemAdmin)" as admin
+boundary "SchedulerTriggerBoundary" as schedBound
+boundary "BackupManagementUI\n(ManualBackupTriggerUI)" as manualUI
+boundary "AlertNotificationUI\n(Email / Push / Toast)" as alertUI
+control "BackupExecutionController" as execCtrl
+control "AuthorizationService" as authSvc
+control "DatabaseBackupEngine\n(SQL Server BACKUP)" as engine
+entity "BackupConfig\n(backup_configs - eMarketBackupDB)" as cfgEnt
+entity "eMarketDB\n(Operational DB)" as prodDB
+entity "BackupFile\n(backup_files - eMarketBackupDB)" as fileEnt
+entity "BackupLog\n(backup_logs - append-only)" as logEnt
+
+note over schedBound, alertUI
+  Khac phuc triet de vi pham ECB trong Form-No.4-CD-Epic3-v2 (5.6):
+  - Moi kich hoat tu Cron Scheduler di qua SchedulerTriggerBoundary.
+  - Moi canh bao loi khan (MS01 / MS06) gui toi SystemAdmin di qua AlertNotificationUI.
+  Khong co bat ky mui ten truc tiep nao giua Actor va Control / Entity.
+end note
+
+alt Kich hoat tu dong theo lich Daily Backup
+  scheduler -> schedBound : Cron tick den gio scheduledTime (HH:mm)
+  schedBound -> execCtrl : executeBackup(triggeredBy="SCHEDULER")
+else Kich hoat thu cong "Sao luu ngay"
+  admin -> manualUI : Nhan nut "Sao luu ngay"
+  manualUI -> execCtrl : POST /api/v1/backup/execute (triggeredBy="MANUAL", token)
+  execCtrl -> authSvc : checkRole(token, SYSTEM_ADMIN)
+  authSvc --> execCtrl : authorized
+  opt Khong co quyen SystemAdmin
+    execCtrl --> manualUI : 403 Forbidden
+    manualUI --> admin : Tu choi thuc thi sao luu
+  end
+end
+
+execCtrl -> execCtrl : checkRunningLock(backupOrRestoreInProgress)
+alt Dang co tien trinh sao luu / khoi phuc khac chay chong
+  execCtrl -> logEnt : append(BACKUP, FAILED, backupId=null, errorCode="CONCURRENT_JOB", executedBy)
+  logEnt --> execCtrl : logId
+  execCtrl -> alertUI : pushUrgentAlert(MS06, "Tien trinh dang ban, bo qua chay chong")
+  alertUI --> admin : Hien thi / gui canh bao MS06
+  opt Kich hoat thu cong
+    execCtrl --> manualUI : 409 Conflict (BackupResult: success=false, MS06)
+    manualUI --> admin : Bao dang co tien trinh sao luu / khoi phuc khac
+  end
+else Khong co tien trinh chong cheo (cap khoa job)
+  execCtrl -> cfgEnt : getActiveConfig()
+  cfgEnt --> execCtrl : config (backupDirectory, fileFormat, retentionDays)
+
+  execCtrl -> engine : checkDiskSpace(config.backupDirectory)
+  engine --> execCtrl : hasEnoughSpace
+
+  alt Khong du dung luong o dia trong
+    execCtrl -> logEnt : append(BACKUP, FAILED, backupId=null, errorCode="DISK_FULL", executedBy)
+    logEnt --> execCtrl : logId
+    execCtrl -> alertUI : pushUrgentAlert(MS01, "Khong du dung luong o dia - khong xoa ban cu")
+    alertUI --> admin : Gui canh bao khan MS01 (sao luu that bai: DISK_FULL)
+    opt Kich hoat thu cong
+      execCtrl --> manualUI : 500 Internal Error (BackupResult: success=false, MS01)
+      manualUI --> admin : Hien thi MS01 & trang thai that bai
+    end
+  else Du dung luong o dia
+    execCtrl -> engine : runOnlineBackup(eMarketDB, format, naming="Backup_YYYYMMDD_HHmmss")
+    engine -> prodDB : BACKUP DATABASE eMarketDB TO DISK (Online, khong chan POS)
+    alt Loi engine / mat ket noi khi sao luu
+      prodDB --> engine : BackupIOException
+      engine --> execCtrl : failed (errorCode="ENGINE_ERROR")
+      execCtrl -> logEnt : append(BACKUP, FAILED, backupId=null, errorCode="ENGINE_ERROR", executedBy)
+      logEnt --> execCtrl : logId
+      execCtrl -> alertUI : pushUrgentAlert(MS01, "Sao luu eMarketDB that bai")
+      alertUI --> admin : Gui canh bao khan MS01 (sao luu that bai)
+      opt Kich hoat thu cong
+        execCtrl --> manualUI : 500 Internal Error (BackupResult: success=false, MS01)
+        manualUI --> admin : Hien thi MS01
+      end
+    else Tao file Backup_YYYYMMDD_HHmmss.bak/.zip thanh cong
+      prodDB --> engine : snapshot complete
+      engine --> execCtrl : filePath, fileSize, durationMs
+
+      execCtrl -> engine : computeAndVerifySHA256(filePath)
+      engine --> execCtrl : checksumSHA256, isIntegrityValid
+
+      alt Kiem tra toan ven SHA-256 that bai
+        execCtrl -> fileEnt : insert(fileName, checksumSHA256, status=CORRUPTED)
+        fileEnt --> execCtrl : backupId
+        execCtrl -> logEnt : append(BACKUP, FAILED, backupId, fileName, errorCode="CHECKSUM_MISMATCH", executedBy)
+        logEnt --> execCtrl : logId
+        execCtrl -> alertUI : pushUrgentAlert(MS06, "File sao luu loi SHA-256 - khong xoa ban cu")
+        alertUI --> admin : Gui canh bao khan MS06 / MS01 (toan ven SHA-256 that bai)
+        opt Kich hoat thu cong
+          execCtrl --> manualUI : 500 Internal Error (BackupResult: success=false, MS01)
+          manualUI --> admin : Hien thi canh bao loi toan ven file sao luu
+        end
+      else Toan ven SHA-256 hop le (VALID)
+        execCtrl -> fileEnt : insert(fileName, filePath, fileSize, checksumSHA256, status=VALID)
+        fileEnt --> execCtrl : backupId
+
+        execCtrl -> engine : cleanupExpiredFiles(config.backupDirectory, config.retentionDays)
+        note right of engine
+          Chi don dep ban qua han N ngay SAU KHI
+          kiem tra toan ven SHA-256 thanh cong.
+        end note
+        engine --> execCtrl : deletedFileNames[]
+        opt Co file qua han bi xoa
+          execCtrl -> fileEnt : markDeleted(deletedFileNames, status=DELETED)
+          fileEnt --> execCtrl : updatedCount
+        end
+
+        execCtrl -> logEnt : append(BACKUP, SUCCESS, backupId, fileName, fileSize, durationMs, executedBy)
+        logEnt --> execCtrl : logId
+
+        alt Kich hoat thu cong
+          execCtrl --> manualUI : 200 OK (BackupResult: success=true, backupId, MS02)
+          manualUI --> admin : Hien thi MS02 (Sao luu thanh cong: Backup_YYYYMMDD_HHmmss)
+        else Kich hoat tu dong (Scheduler)
+          execCtrl -> schedBound : notifyJobCompleted(status=SUCCESS, backupId, fileName)
+          schedBound --> scheduler : Ket thuc tac vu Cron
+        end
+      end
+    end
+  end
+  execCtrl -> execCtrl : releaseRunningLock()
+end
+
+@enduml

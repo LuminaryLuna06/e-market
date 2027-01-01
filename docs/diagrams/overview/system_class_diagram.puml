@@ -1,0 +1,428 @@
+@startuml
+title Sơ đồ Lớp Tổng quan (Unified Class Diagram) — Hệ thống eMarket (32 Bảng + 3 Design Patterns, A3 Landscape)
+
+page 1x1
+skinparam dpi 150
+scale max 2480 width
+skinparam linetype ortho
+skinparam shadowing false
+skinparam classAttributeIconSize 0
+skinparam backgroundColor #FFFFFF
+skinparam defaultFontName "DejaVu Sans"
+skinparam defaultFontSize 8.5
+skinparam classFontSize 9
+skinparam packageFontSize 10
+skinparam nodesep 14
+skinparam ranksep 20
+skinparam ArrowColor #374151
+skinparam ClassBorderColor #1F2933
+skinparam ClassBackgroundColor #FFFFFF
+skinparam InterfaceBorderColor #059669
+skinparam InterfaceBackgroundColor #ECFDF5
+skinparam PackageBorderColor #64748B
+
+' ============================================================
+' PACKAGE 1: CORE, AUTH & SHARED INFRASTRUCTURE
+' ============================================================
+package "Core & Auth (eMarketDB)" as pCore {
+  class Warehouse {
+    +id: BigInt
+    +code: String <<UK>>
+    +name: String
+    +type: WarehouseType
+    +status: RecordStatus
+  }
+  class Store {
+    +id: BigInt
+    +warehouseId: BigInt <<UK,FK>>
+    +code: String <<UK>>
+    +name: String
+    +status: RecordStatus
+  }
+  class UserAccount {
+    +id: BigInt
+    +storeId: BigInt? <<FK>>
+    +username: String <<UK>>
+    +role: UserRole
+    +managerPinHash: String?
+    +status: RecordStatus
+    +verifyPin(pin): Boolean
+  }
+  class AuditLog <<append-only>> {
+    +id: BigInt
+    +actorId: BigInt <<FK>>
+    +action: String
+    +entityName: String
+    +entityId: BigInt
+    +reason: String?
+    +createdAt: DateTime
+  }
+}
+
+' ============================================================
+' PACKAGE 2: EPIC-03 CATALOG & BACKUP
+' ============================================================
+package "EPIC-03: Catalog & Daily Backup" as pE3 {
+  class Category {
+    +id: BigInt
+    +parentId: BigInt? <<FK>>
+    +code: String <<UK>>
+    +name: String
+    +version: Int <<OptLock>>
+    +status: RecordStatus
+  }
+  class Product {
+    +id: BigInt
+    +categoryId: BigInt <<FK>>
+    +sku: String <<UK>>
+    +name: String
+    +unitCost: Decimal
+    +retailPrice: Decimal
+    +memberPrice: Decimal?
+    +bulkPrice: Decimal?
+    +minBulkQty: Int?
+    +shelfLocation: String?
+    +version: Int <<OptLock>>
+    +status: RecordStatus
+  }
+  class ProductBarcode {
+    +id: BigInt
+    +productId: BigInt <<FK>>
+    +barcode: String <<UK>>
+    +isPrimary: Boolean
+  }
+  class Supplier {
+    +id: BigInt
+    +code: String <<UK>>
+    +name: String
+    +status: RecordStatus
+  }
+  class BackupConfig <<eMarketBackupDB>> {
+    +id: BigInt
+    +scheduleCron: String
+    +retentionDays: Int
+    +storagePath: String
+    +isEnabled: Boolean
+  }
+  class BackupFile <<eMarketBackupDB>> {
+    +id: BigInt
+    +fileName: String <<UK>>
+    +sha256Hash: String
+    +sizeBytes: BigInt
+    +backupType: BackupType
+    +status: BackupStatus
+  }
+  class BackupLog <<eMarketBackupDB, append-only>> {
+    +id: BigInt
+    +backupFileId: BigInt? <<FK>>
+    +action: BackupAction
+    +durationMs: Int
+    +result: String
+    +createdAt: DateTime
+  }
+}
+
+' ============================================================
+' PACKAGE 3: EPIC-01 POS, PRICING STRATEGY, POINTS & VOUCHER
+' ============================================================
+package "EPIC-01: POS, Pricing & Loyalty Points" as pE1 {
+  class WorkShift {
+    +id: BigInt
+    +storeId: BigInt <<FK>>
+    +cashierId: BigInt <<FK>>
+    +openingFloat: Decimal
+    +closingCash: Decimal?
+    +status: ShiftStatus
+    +openShift()
+    +closeShiftZReport()
+  }
+  class Order <<immutable when COMPLETED>> {
+    +id: BigInt
+    +orderCode: String <<UK>>
+    +offlineRef: String? <<UK>>
+    +storeId: BigInt <<FK>>
+    +shiftId: BigInt <<FK>>
+    +customerId: BigInt? <<FK>>
+    +voucherId: BigInt? <<FK>>
+    +subtotal: Decimal
+    +discountAmount: Decimal
+    +pointsUsed: Int
+    +totalAmount: Decimal
+    +status: OrderStatus
+    +voidWithPin(pin, reason)
+  }
+  class OrderItem {
+    +id: BigInt
+    +orderId: BigInt <<FK>>
+    +productId: BigInt <<FK>>
+    +batchId: BigInt? <<FK>>
+    +qty: Decimal
+    +unitPrice: Decimal
+    +pricingTier: String
+  }
+  class Payment {
+    +id: BigInt
+    +orderId: BigInt <<FK>>
+    +method: PaymentMethod
+    +amount: Decimal
+    +status: PaymentStatus
+  }
+  class LoyaltyAccount {
+    +id: BigInt
+    +customerId: BigInt <<UK,FK>>
+    +pointsBalance: Int
+    +redeemPoints(pts)
+    +earnPoints(amount)
+  }
+  class Voucher {
+    +id: BigInt
+    +code: String <<UK>>
+    +discountType: String
+    +discountValue: Decimal
+    +minOrderValue: Decimal
+    +validTo: DateTime
+    +isActive: Boolean
+  }
+
+  interface IPricingStrategy <<Strategy>> {
+    +canApply(ctx, input): Boolean
+    +calculatePrice(input): PricingResult
+  }
+  class Tier3BulkPricingStrategy
+  class Tier2MemberPricingStrategy
+  class Tier1RetailPricingStrategy
+  class PricingContextService {
+    +resolvePrice(ctx, input): PricingResult
+  }
+}
+
+' ============================================================
+' PACKAGE 4: EPIC-02 MULTI-WAREHOUSE INVENTORY & OBSERVER
+' ============================================================
+package "EPIC-02: Multi-Warehouse Inventory" as pE2 {
+  class InventoryBalance {
+    +id: BigInt
+    +warehouseId: BigInt <<FK>>
+    +productId: BigInt <<FK>>
+    +qtyOnHand: Decimal <<CHECK>=0>>
+    +qtyReserved: Decimal <<CHECK>=0>>
+    +qtyAvailable: Decimal
+  }
+  class InventoryPolicy {
+    +id: BigInt
+    +warehouseId: BigInt <<FK>>
+    +productId: BigInt <<FK>>
+    +minThreshold: Decimal
+    +maxThreshold: Decimal
+    +nearExpiryDays: Int
+  }
+  class WarehouseSupplier {
+    +warehouseId: BigInt <<PK,FK>>
+    +supplierId: BigInt <<PK,FK>>
+  }
+  class ProductBatch <<FEFO>> {
+    +id: BigInt
+    +warehouseId: BigInt <<FK>>
+    +productId: BigInt <<FK>>
+    +batchNo: String
+    +expiryDate: Date
+    +qtyRemaining: Decimal <<CHECK>=0>>
+  }
+  class StockAlert {
+    +id: BigInt
+    +warehouseId: BigInt <<FK>>
+    +productId: BigInt <<FK>>
+    +alertType: AlertType
+    +status: AlertStatus
+  }
+  class StoreReplenishmentRequest {
+    +id: BigInt
+    +fromWarehouseId: BigInt <<FK>>
+    +toStoreId: BigInt <<FK>>
+    +createdBy: BigInt
+    +approvedBy: BigInt?
+    +status: DocStatus
+  }
+  class StoreReplenishmentItem {
+    +id: BigInt
+    +requestId: BigInt <<FK>>
+    +productId: BigInt <<FK>>
+    +qtyRequested: Decimal
+  }
+  class GoodsReceipt {
+    +id: BigInt
+    +warehouseId: BigInt <<FK>>
+    +supplierId: BigInt <<FK>>
+    +createdBy: BigInt
+    +approvedBy: BigInt?
+    +status: DocStatus
+  }
+  class GoodsReceiptItem {
+    +id: BigInt
+    +receiptId: BigInt <<FK>>
+    +productId: BigInt <<FK>>
+    +batchNo: String
+    +expiryDate: Date
+    +qtyReceived: Decimal
+  }
+  class GoodsIssue {
+    +id: BigInt
+    +warehouseId: BigInt <<FK>>
+    +createdBy: BigInt
+    +approvedBy: BigInt?
+    +status: DocStatus
+  }
+  class GoodsIssueItem {
+    +id: BigInt
+    +issueId: BigInt <<FK>>
+    +productId: BigInt <<FK>>
+    +batchId: BigInt <<FK>>
+    +qtyIssued: Decimal
+  }
+  class StockTransfer {
+    +id: BigInt
+    +sourceWarehouseId: BigInt <<FK>>
+    +targetWarehouseId: BigInt <<FK>>
+    +status: TransferStatus
+  }
+  class StockTransferItem {
+    +id: BigInt
+    +transferId: BigInt <<FK>>
+    +productId: BigInt <<FK>>
+    +qty: Decimal
+  }
+
+  class StockChangedEvent <<Event>> {
+    +warehouseId: BigInt
+    +productId: BigInt
+    +newQty: Decimal
+    +reason: String
+  }
+  class StockAlertObserver <<Observer>> {
+    +handleStockChanged(evt)
+  }
+}
+
+' ============================================================
+' PACKAGE 5: EPIC-04 KIOSK & MEMBER PORTAL
+' ============================================================
+package "EPIC-04: Kiosk & Member Portal" as pE4 {
+  class CustomerTier {
+    +id: BigInt
+    +code: TierCode <<UK>>
+    +name: String
+    +minSpend: Decimal
+    +maxSpend: Decimal?
+  }
+  class Customer {
+    +id: BigInt
+    +tierId: BigInt <<FK>>
+    +phone: String <<UK>>
+    +cardCode: String <<UK>>
+    +fullName: String
+    +quarterSpend: Decimal
+    +status: RecordStatus
+  }
+  class KioskProductDTO <<DTO, no unitCost>> {
+    +sku: String
+    +name: String
+    +retailPrice: Decimal
+    +memberPrice: Decimal?
+    +shelfLocation: String?
+    +nearestExpiryDate: Date?
+  }
+  class KioskStoreDTO <<DTO>> {
+    +id: BigInt
+    +code: String
+    +name: String
+  }
+
+  interface ILoyaltyStrategy <<Strategy>> {
+    +matches(quarterSpend): Boolean
+    +evaluate(customer): LoyaltyEvaluationResult
+  }
+  class StandardLoyaltyStrategy
+  class EliteLoyaltyStrategy
+  class VipLoyaltyStrategy
+  class LoyaltyContextService {
+    +evaluateQuarterlyTier(customer)
+  }
+}
+
+' ============================================================
+' KEY RELATIONSHIPS & DESIGN PATTERNS
+' ============================================================
+Store "1" -- "1" Warehouse : ánh xạ 1-1
+Store "1" -- "0..*" UserAccount
+UserAccount "1" -- "0..*" AuditLog
+
+Category "0..1" -- "0..*" Category : parent
+Category "1" -- "0..*" Product
+Product "1" -- "0..*" ProductBarcode
+BackupFile "0..1" -- "0..*" BackupLog
+
+Store "1" -- "0..*" WorkShift
+UserAccount "1" -- "0..*" WorkShift
+WorkShift "1" -- "0..*" Order
+Order "1" *-- "1..*" OrderItem
+Order "1" *-- "0..*" Payment
+Voucher "0..1" -- "0..*" Order
+Customer "0..1" -- "0..*" Order
+Customer "1" -- "0..1" LoyaltyAccount
+Product "1" -- "0..*" OrderItem
+ProductBatch "0..1" -- "0..*" OrderItem
+
+Warehouse "1" -- "0..*" InventoryBalance
+Product "1" -- "0..*" InventoryBalance
+Warehouse "1" -- "0..*" InventoryPolicy
+Product "1" -- "0..*" InventoryPolicy
+Warehouse "1" -- "0..*" WarehouseSupplier
+Supplier "1" -- "0..*" WarehouseSupplier
+Warehouse "1" -- "0..*" ProductBatch
+Product "1" -- "0..*" ProductBatch
+Warehouse "1" -- "0..*" StockAlert
+Product "1" -- "0..*" StockAlert
+
+StoreReplenishmentRequest "1" *-- "1..*" StoreReplenishmentItem
+GoodsReceipt "1" *-- "1..*" GoodsReceiptItem
+GoodsIssue "1" *-- "1..*" GoodsIssueItem
+StockTransfer "1" *-- "1..*" StockTransferItem
+StoreReplenishmentRequest "0..1" ..> "0..1" StockTransfer : tạo điều chuyển
+Product "1" -- "0..*" GoodsReceiptItem
+Product "1" -- "0..*" GoodsIssueItem
+ProductBatch "1" -- "0..*" GoodsIssueItem
+
+CustomerTier "1" -- "0..*" Customer
+Product ..> KioskProductDTO : map (ẩn unitCost)
+ProductBatch ..> KioskProductDTO : FEFO expiry
+Store ..> KioskStoreDTO : map
+
+' Strategy 1: Pricing (EPIC-01)
+IPricingStrategy <|.. Tier3BulkPricingStrategy
+IPricingStrategy <|.. Tier2MemberPricingStrategy
+IPricingStrategy <|.. Tier1RetailPricingStrategy
+PricingContextService o--> "3" IPricingStrategy
+Order ..> PricingContextService : tính giá
+
+' Strategy 2: Loyalty (EPIC-04)
+ILoyaltyStrategy <|.. StandardLoyaltyStrategy
+ILoyaltyStrategy <|.. EliteLoyaltyStrategy
+ILoyaltyStrategy <|.. VipLoyaltyStrategy
+LoyaltyContextService o--> "3" ILoyaltyStrategy
+LoyaltyContextService ..> Customer : xét hạng Quý
+
+' Observer: Stock Alert (EPIC-02)
+InventoryBalance ..> StockChangedEvent : phát sự kiện
+StockAlertObserver ..> StockChangedEvent : lắng nghe
+StockAlertObserver ..> StockAlert : tạo / cập nhật
+StockAlertObserver ..> InventoryPolicy : kiểm tra ngưỡng
+
+legend right
+  **Kiến trúc hợp nhất (không trùng thực thể):**
+  • `eMarketDB`: 29 bảng (`schema.prisma`) | `eMarketBackupDB`: 3 bảng tách biệt (`backup.prisma`)
+  • Dùng chung 1 thực thể `Customer` + `CustomerTier` (EPIC-04) và `LoyaltyAccount` (EPIC-01)
+  • 3 Design Patterns bắt buộc: `IPricingStrategy`, `ILoyaltyStrategy`, `StockAlertObserver`
+  • Nguyên tắc CSDL: `UPDLOCK, ROWLOCK`, chống âm kho (`CHECK >= 0`), FEFO, Append-only Logs, 4 mắt
+endlegend
+
+@enduml

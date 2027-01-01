@@ -1,0 +1,101 @@
+@startuml
+title EPIC-03 | DM-UC04: Xoa hoac ngung hoat dong du lieu danh muc (INACTIVE)
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quan ly danh muc\n(StoreManager)" as manager
+boundary "CatalogListView\n(BaseCrudLayout)" as listUI
+boundary "DeleteConfirmationPopup" as delUI
+control "DeleteCatalogController" as ctrl
+control "AuthorizationService" as authSvc
+control "SyncService" as syncSvc
+entity "UserAccount\n(user_accounts)" as userEnt
+entity "Product / Category\n(products / categories)" as catEnt
+entity "Inventory\n(inventory_balances)" as invEnt
+entity "TransactionRef\n(order_items / stock_docs)" as txEnt
+entity "AuditLog\n(audit_logs - append-only)" as auditEnt
+
+manager -> listUI : Nhan "Xoa" tren ban ghi danh muc
+listUI -> ctrl : checkDeletePermission(token)
+ctrl -> authSvc : checkRole(token, STORE_MANAGER)
+authSvc -> userEnt : findById(userId)
+userEnt --> authSvc : UserAccount (role)
+authSvc --> ctrl : authorized
+
+alt Khong co quyen xoa
+  ctrl --> listUI : 403 Forbidden
+  listUI --> manager : Tu choi thao tac xoa
+else Du quyen Quan ly danh muc
+  ctrl --> listUI : OK
+  listUI --> delUI : Mo DeleteConfirmationPopup (canh bao xac nhan xoa)
+  delUI --> manager : Hien thi xac nhan "Ban co chac muon xoa ban ghi nay?"
+
+  alt Nguoi dung huy thao tac
+    manager -> delUI : Nhan "Huy"
+    delUI --> listUI : Dong popup (giu nguyen du lieu)
+  else Nguoi dung xac nhan xoa
+    manager -> delUI : Nhan "Xac nhan xoa"
+    delUI -> ctrl : DELETE /api/v1/catalog/{type}/{id}
+    ctrl -> authSvc : verifyRole(token, STORE_MANAGER)
+    authSvc --> ctrl : valid = true
+
+    alt Loai danh muc = PRODUCT
+      ctrl -> invEnt : hasRemainingStock(productId)
+      invEnt --> ctrl : hasStock (quantity_on_hand > 0)
+      ctrl -> txEnt : hasTransactions(productId)
+      txEnt --> ctrl : hasTx (order_items / receipt / issue)
+    else Loai danh muc = CATEGORY
+      ctrl -> catEnt : hasChildProducts(categoryId)
+      catEnt --> ctrl : hasChildren
+    end
+
+    alt Mat ket noi khi kiem tra rang buoc
+      ctrl --> delUI : 500 Internal Error (MS01)
+      delUI --> manager : Huy tien trinh & hien thi MS01 (Mat ket noi xac thuc du lieu)
+    else Phat hien du lieu rang buoc (LinkedDataResult.hasLinkedData == true)
+      note right of ctrl
+        Chan xoa vat ly khi san pham con ton kho / da phat sinh giao dich
+        hoac nganh hang con san pham truc thuoc.
+      end note
+      ctrl --> delUI : 409 Conflict (LinkedDataResult, MS03: goi y INACTIVE)
+      delUI --> manager : Hien thi MS03 (Khong the xoa) kem nut "Chuyen sang Ngung hoat dong"
+
+      opt Nguoi dung chon "Ngung hoat dong" (INACTIVE)
+        manager -> delUI : Nhan "Ngung hoat dong"
+        delUI -> ctrl : PATCH /api/v1/catalog/{type}/{id}/deactivate
+        group ACID Transaction (eMarketDB)
+          ctrl -> catEnt : updateStatus(id, status=INACTIVE, version=version+1)
+          catEnt --> ctrl : updatedRecord (INACTIVE)
+          ctrl -> auditEnt : append(DEACTIVATE, targetEntity, id, status: ACTIVE->INACTIVE, modifiedBy, modifiedAt)
+          auditEnt --> ctrl : auditLogId
+        end
+        ctrl -> syncSvc : triggerCatalogSync(catalogType, id)
+        syncSvc --> ctrl : SyncStatus (SUCCESS / FAILED)
+        ctrl --> delUI : 200 OK (MS04)
+        delUI --> listUI : Dong popup & lam moi danh sach
+        listUI --> manager : Hien thi MS04 (Da chuyen sang trang thai "Ngung hoat dong")
+        note right of listUI
+          Ban ghi INACTIVE: an khi lap chung tu moi tai POS/Kho,
+          van giu nguyen trong lich su; co the kich hoat lai qua DM-UC03.
+        end note
+      end
+    else Khong co du lieu rang buoc (du dieu kien xoa vat ly)
+      group ACID Transaction (eMarketDB)
+        ctrl -> catEnt : physicalDelete(catalogType, id)
+        catEnt --> ctrl : deleted = true
+        ctrl -> auditEnt : append(DELETE, targetEntity, id, oldValue, modifiedBy, modifiedAt)
+        auditEnt --> ctrl : auditLogId
+      end
+      ctrl -> syncSvc : triggerCatalogSync(catalogType, id)
+      syncSvc --> ctrl : SyncStatus (SUCCESS / FAILED)
+      ctrl --> delUI : 200 OK (MS02)
+      delUI --> listUI : Dong popup & lam moi danh sach
+      listUI --> manager : Hien thi MS02 (Xoa ban ghi danh muc thanh cong)
+    end
+  end
+end
+
+@enduml

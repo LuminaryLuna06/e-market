@@ -1,0 +1,60 @@
+@startuml
+title POS-UC03: Đăng ký nhanh hội viên hạng STANDARD tại quầy (Fast Enrollment <= 5s)
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Khách vãng lai" as guest
+actor "Nhân viên thu ngân" as cashier
+
+boundary "Popup Đăng ký nhanh\n(FastEnrollModalUI)" as enrollUI
+
+control "PosCustomerController" as custCtrl
+control "PosCustomerService" as custSvc
+
+entity "Customers DB\n(customers)" as custDB
+entity "CustomerTiers DB\n(customer_tiers)" as tierDB
+entity "LoyaltyAccounts DB\n(loyalty_accounts)" as loyaltyDB
+entity "Orders DB\n(orders - DRAFT)" as orderDB
+
+note over guest, cashier : Khách đề nghị đăng ký hội viên mới (không yêu cầu giá trị đơn tối thiểu)
+cashier -> enrollUI : Mở popup "Đăng ký nhanh (5s)", nhập SĐT (và họ tên nếu khách cung cấp)
+enrollUI -> enrollUI : Kiểm tra nhanh định dạng SĐT trên giao diện Web (chỉ số, >= 10 ký tự)
+
+alt SĐT sai định dạng (< 10 chữ số)
+  enrollUI --> cashier : Hiển thị lỗi tại chỗ (MS03: Số điện thoại không hợp lệ)
+else SĐT hợp lệ
+  enrollUI -> custCtrl : POST /api/v1/pos/customers/fast-enroll {phone, full_name, order_id}
+  custCtrl -> custSvc : fastEnroll(phone, fullName, orderId)
+  custSvc -> custDB : Kiểm tra trùng SĐT (phone UNIQUE)
+  custDB --> custSvc : Kết quả kiểm tra
+
+  alt SĐT đã tồn tại trong hệ thống
+    custSvc --> custCtrl : Trả lỗi 409 Conflict (MS15: Số điện thoại đã đăng ký)
+    custCtrl --> enrollUI : HTTP 409 + hồ sơ hội viên hiện có
+    enrollUI --> cashier : Báo SĐT đã tồn tại & gợi ý nút "Chọn hội viên này vào đơn"
+  else SĐT chưa tồn tại
+    custSvc -> tierDB : Lấy tier_id mặc định của hạng STANDARD
+    tierDB --> custSvc : tier_id = 1 (STANDARD)
+
+    group $transaction (Tạo hồ sơ + thẻ điện tử + tài khoản điểm)
+      custSvc -> custDB : INSERT customers (phone, full_name, tier_id=1, card_code='EMK-...', quarter_spend=0, status='ACTIVE')
+      custDB --> custSvc : Trả customer_id & card_code vừa sinh
+      custSvc -> loyaltyDB : INSERT loyalty_accounts (customer_id, point_balance=0, points_earned_total=0, points_used_total=0)
+      loyaltyDB --> custSvc : Đã khởi tạo ví điểm 0 điểm
+      opt Đang có đơn DRAFT tại quầy
+        custSvc -> orderDB : UPDATE orders SET customer_id = ? WHERE order_id = ? AND status = 'DRAFT'
+        orderDB --> custSvc : Đã gắn hội viên mới vào đơn
+      end
+    end
+
+    custSvc --> custCtrl : FastEnrollResponse {customer_id, card_code, tier='STANDARD', point_balance=0}
+    custCtrl --> enrollUI : HTTP 201 Created (hoàn tất <= 5s)
+    enrollUI --> cashier : Hiển thị mã thẻ điện tử EMK-... & thông báo MS01 (Đã nâng sang giá Tier 2 nếu có SP hỗ trợ)
+    enrollUI --> guest : Hiển thị thông tin thẻ & mã QR trên màn hình trình duyệt để khách lưu lại
+  end
+end
+
+@enduml

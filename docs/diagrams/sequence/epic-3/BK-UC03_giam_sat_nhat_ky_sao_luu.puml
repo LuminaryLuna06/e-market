@@ -1,0 +1,75 @@
+@startuml
+title EPIC-03 | BK-UC03: Giam sat nhat ky sao luu & khoi phuc (Read-only)
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quan tri he thong\n(SystemAdmin)" as admin
+boundary "BackupLogView\n(BaseCrudLayout - 20 dong/trang)" as logUI
+control "BackupLogController" as ctrl
+control "AuthorizationService" as authSvc
+entity "UserAccount\n(user_accounts - eMarketDB)" as userEnt
+entity "BackupLog\n(backup_logs - eMarketBackupDB)" as logEnt
+entity "BackupFile\n(backup_files - eMarketBackupDB)" as fileEnt
+
+admin -> logUI : Mo man hinh "Nhat ky sao luu"
+logUI -> ctrl : GET /api/v1/backup/logs?page=1&size=20&sort=executed_at_desc
+ctrl -> authSvc : checkRole(token, SYSTEM_ADMIN)
+authSvc -> userEnt : findById(userId)
+userEnt --> authSvc : UserAccount (role)
+authSvc --> ctrl : authorized
+
+alt Khong co quyen Quan tri he thong
+  ctrl --> logUI : 403 Forbidden
+  logUI --> admin : Tu choi truy cap nhat ky sao luu
+else Co quyen SystemAdmin
+  ctrl -> logEnt : findPagedReadOnly(page=1, limit=20, orderBy=DESC)
+  alt Mat ket noi kho luu tru tach biet eMarketBackupDB
+    logEnt --> ctrl : DBException
+    ctrl --> logUI : 500 Internal Error (MS01)
+    logUI --> admin : Hien thi bang trong & thong bao MS01 (Loi ket noi kho nhat ky)
+  else Truy van thanh cong
+    logEnt --> ctrl : logs[], totalCount
+    alt Co ban ghi nhat ky (logs.size > 0)
+      ctrl -> fileEnt : getIntegrityStatusesByIds(backupIds)
+      fileEnt --> ctrl : statusAndChecksumMap (VALID / CORRUPTED / DELETED, SHA-256)
+      ctrl --> logUI : 200 OK (logs + SHA-256 status, pagination=20/trang, readOnly=true)
+      logUI --> admin : Hien thi bang Read-only moi nhat len truoc (khong co nut Sua/Xoa - append-only)
+    else Nhat ky trong (totalCount == 0)
+      ctrl --> logUI : 200 OK (items=[], MS02)
+      logUI --> admin : Hien thi bang trong & thong bao MS02 (Chua co du lieu nhat ky sao luu)
+    end
+  end
+end
+
+opt Loc theo khoang ngay, loai thao tac (BACKUP/RESTORE) hoac trang thai (SUCCESS/FAILED)
+  admin -> logUI : Chon bo loc (fromDate, toDate, status, operationType) & nhan "Loc"
+  logUI -> ctrl : GET /api/v1/backup/logs?from=...&to=...&status=...&type=...&page=k&size=20
+  ctrl -> logEnt : searchPagedReadOnly(filters, page=k, limit=20)
+  alt Mat ket noi eMarketBackupDB
+    logEnt --> ctrl : DBException
+    ctrl --> logUI : 500 Internal Error (MS01)
+    logUI --> admin : Hien thi bang trong & MS01
+  else Tra ve ket qua loc
+    logEnt --> ctrl : filteredLogs[], totalCount
+    ctrl -> fileEnt : getIntegrityStatusesByIds(backupIds)
+    fileEnt --> ctrl : statusAndChecksumMap
+    alt Khong co ban ghi khop dieu kien
+      ctrl --> logUI : 200 OK (items=[], MS02)
+      logUI --> admin : Hien thi thong bao MS02
+    else Co du lieu khop bo loc
+      ctrl --> logUI : 200 OK (filteredLogs, pagination)
+      logUI --> admin : Cap nhat bang nhat ky (20 dong/trang, Read-only)
+    end
+  end
+end
+
+note over logEnt
+  Rang buoc bat bien (Append-only):
+  Cam UPDATE/DELETE vat ly tren bang backup_logs trong eMarketBackupDB.
+  Nhat ky duoc luu tach biet nen khong bi mat khi Restore eMarketDB.
+end note
+
+@enduml

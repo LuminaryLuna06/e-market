@@ -1,0 +1,129 @@
+@startuml
+title EPIC-03 | BK-UC04: Khoi phuc du lieu (Restore) - Chi Super Admin
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Super Admin" as superAdmin
+boundary "DataRestoreView\n(Chon ban sao luu Valid)" as restoreUI
+boundary "PasswordConfirmationPopup\n(Toi da 3 lan thu)" as pwdUI
+control "DataRestoreController" as ctrl
+control "AuthorizationService" as authSvc
+control "MaintenanceService" as maintSvc
+control "DatabaseBackupEngine\n(Safety Backup / Restore / Rollback)" as engine
+entity "UserAccount\n(user_accounts - eMarketDB)" as userEnt
+entity "BackupFile\n(backup_files - eMarketBackupDB)" as fileEnt
+entity "BackupLog\n(backup_logs - append-only)" as logEnt
+entity "eMarketDB\n(Operational DB)" as prodDB
+
+superAdmin -> restoreUI : Mo man hinh "Khoi phuc du lieu (Restore)"
+restoreUI -> ctrl : GET /api/v1/backup/restore/candidates
+ctrl -> authSvc : checkRole(token, SUPER_ADMIN)
+authSvc -> userEnt : findById(userId)
+userEnt --> authSvc : UserAccount (role)
+authSvc --> ctrl : authorized
+
+alt Khong phai Super Admin
+  ctrl --> restoreUI : 403 Forbidden
+  restoreUI --> superAdmin : Tu choi truy cap (chi Super Admin duoc phep Restore)
+else Dung quyen Super Admin
+  ctrl -> fileEnt : listValidBackups(status=VALID, orderBy=created_at_desc)
+  fileEnt --> ctrl : validBackups[]
+  ctrl --> restoreUI : 200 OK (validBackups, defaultSelected=ban gan nhat)
+  restoreUI --> superAdmin : Hien thi danh sach ban sao luu Valid (chon san ban gan nhat)
+
+  superAdmin -> restoreUI : Chon ban sao luu & nhan "Khoi phuc du lieu"
+  restoreUI -> ctrl : POST /api/v1/backup/restore/init (backupId)
+  ctrl -> ctrl : checkRunningLock(backupOrRestoreInProgress)
+
+  alt Dang co tien trinh sao luu / khoi phuc khac chay chong
+    ctrl --> restoreUI : 409 Conflict
+    restoreUI --> superAdmin : Chan chay chong, thong bao thu lai sau
+  else Khong co tien trinh chong cheo
+    ctrl --> restoreUI : OK (backupTimestamp, warning=MS04)
+    restoreUI --> pwdUI : Mo PasswordConfirmationPopup (canh bao MS04)
+    pwdUI --> superAdmin : Hien thi MS04 (Du lieu sau thoi diem backup se bi mat. Nhap mat khau xac nhan)
+
+    loop Xac thuc mat khau Super Admin (toi da 3 lan)
+      superAdmin -> pwdUI : Nhap mat khau & nhan "Xac nhan khoi phuc"
+      pwdUI -> ctrl : POST /api/v1/backup/restore/verify-password (password, attempt)
+      ctrl -> authSvc : verifyPassword(userId, password)
+      authSvc -> userEnt : getPasswordHash(userId)
+      userEnt --> authSvc : passwordHash
+      authSvc --> ctrl : isPasswordValid (bcrypt.compare)
+
+      alt Mat khau sai & attempt < 3
+        ctrl --> pwdUI : 401 Unauthorized (MS05: con n lan thu)
+        pwdUI --> superAdmin : Hien thi MS05 (Mat khau khong dung. Con {3 - attempt} lan thu)
+      else Mat khau sai lan thu 3 (attempt >= 3)
+        ctrl -> authSvc : lockRestoreFeatureTemporarily(userId)
+        ctrl -> logEnt : append(RESTORE, FAILED, backupId, errorCode="MAX_PASSWORD_ATTEMPTS", executedBy)
+        logEnt --> ctrl : logId
+        ctrl --> pwdUI : 423 Locked (MS06)
+        pwdUI --> superAdmin : Hien thi MS06 (Sai qua 3 lan. Chuc nang khoi phuc tam thoi bi khoa)
+      else Mat khau hop le (break loop)
+        ctrl -> fileEnt : getBackupMetadata(backupId)
+        fileEnt --> ctrl : backupFile (filePath, expectedSHA256)
+
+        ctrl -> engine : verifySHA256Integrity(backupFile.filePath, backupFile.expectedSHA256)
+        engine --> ctrl : isIntegrityValid
+
+        alt File sao luu loi / khong khop SHA-256
+          ctrl -> fileEnt : updateStatus(backupId, status=CORRUPTED)
+          fileEnt --> ctrl : updated = true
+          ctrl -> logEnt : append(RESTORE, FAILED, backupId, errorCode="CHECKSUM_MISMATCH", executedBy)
+          logEnt --> ctrl : logId
+          ctrl --> pwdUI : 422 Unprocessable Entity (MS01)
+          pwdUI --> superAdmin : Dung tien trinh & hien thi MS01 (File sao luu bi hong, chon ban khac)
+        else File sao luu toan ven (SHA-256 hop le)
+          ctrl -> ctrl : acquireRunningLock()
+          ctrl -> maintSvc : enableMaintenanceMode()
+          maintSvc --> ctrl : activeSessionsDisconnected = true
+
+          ctrl -> engine : createSafetyBackup(eMarketDB, "Safety_YYYYMMDD_HHmmss.bak")
+          engine -> prodDB : BACKUP DATABASE eMarketDB (ban sao an toan truoc khi ghi de)
+          prodDB --> engine : safetyBackupDone
+          engine --> ctrl : safetyBackupPath
+
+          ctrl -> engine : restoreDatabase(eMarketDB, backupFile.filePath)
+          engine -> prodDB : RESTORE DATABASE eMarketDB WITH REPLACE
+
+          alt Su co khi dang ghi de CSDL (Restore that bai)
+            prodDB --> engine : RestoreException
+            engine --> ctrl : restoreSuccess = false
+            ctrl -> engine : rollbackFromSafetyBackup(eMarketDB, safetyBackupPath)
+            engine -> prodDB : RESTORE DATABASE eMarketDB FROM safetyBackupPath WITH REPLACE
+            prodDB --> engine : rollbackComplete
+            engine --> ctrl : rollbackDone = true
+            ctrl -> maintSvc : disableMaintenanceMode()
+            maintSvc --> ctrl : maintenanceOff = true
+            ctrl -> logEnt : append(RESTORE, FAILED, backupId, errorCode="RESTORE_ROLLBACK_OK", executedBy)
+            logEnt --> ctrl : logId
+            ctrl -> ctrl : releaseRunningLock()
+            ctrl --> restoreUI : 500 Internal Error (MS02)
+            restoreUI --> superAdmin : Hien thi MS02 (Khoi phuc that bai. Da rollback ve ban sao an toan)
+          else Ghi de & khoi phuc CSDL thanh cong
+            prodDB --> engine : restoreComplete
+            engine --> ctrl : restoreSuccess = true
+            ctrl -> maintSvc : restartDbServiceAndDisableMaintenance()
+            maintSvc --> ctrl : systemOnline = true
+            ctrl -> logEnt : append(RESTORE, SUCCESS, backupId, fileName, durationMs, executedBy)
+            logEnt --> ctrl : logId
+            ctrl -> ctrl : releaseRunningLock()
+            ctrl --> restoreUI : 200 OK (MS03, countdown=10s)
+            restoreUI --> superAdmin : Hien thi MS03 (Khoi phuc thanh cong. Dem nguoc khoi dong lai)
+            note right of restoreUI
+              Luu y dong bo tai lieu: Form-No.4-CD-Epic3-v2 ghi dem nguoc 10 giay;
+              Form-No.3-RA-Epic3-v2 (MS03) ghi 5 giay.
+              eMarketBackupDB tach biet nen backup_logs giu nguyen append-only.
+            end note
+          end
+        end
+      end
+    end
+  end
+end
+
+@enduml

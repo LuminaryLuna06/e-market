@@ -1,0 +1,140 @@
+@startuml
+title EPIC-04 | UC-02: Đăng ký, quản lý hồ sơ & Tự động cấp thẻ thành viên điện tử
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Khách hàng thành viên" as member
+boundary "CustomerPortalUI\n(/portal - Web)" as portalUI
+boundary "OtpNotificationBoundary\n(SMS / OTP Gateway)" as otpUI
+control "PortalAuthController" as authCtrl
+control "PortalProfileController" as profileCtrl
+control "CustomerService" as custSvc
+control "CardGeneratorService" as cardSvc
+entity "OtpCache\n(TTL 3-5 phút)" as otpCache
+entity "SQL Server (eMarketDB)\n[customers, customer_tiers]" as db
+
+note over portalUI
+  Phạm vi EPIC-04: Không có tác nhân Thu ngân.
+  Đăng ký mới cấp ngay thẻ điện tử STANDARD,
+  KHÔNG yêu cầu giá trị đơn tối thiểu 100.000đ.
+  Không xử lý tích/tiêu điểm hay Voucher (thuộc EPIC-01).
+end note
+
+group (a) Đăng ký tài khoản mới & Tự động cấp thẻ thành viên điện tử (STANDARD)
+  member -> portalUI : Mở trang Đăng ký, nhập SĐT, họ tên & mật khẩu
+  activate portalUI
+  portalUI -> authCtrl : POST /api/v1/portal/auth/register
+  activate authCtrl
+  authCtrl -> custSvc : registerCustomer(dto)
+  activate custSvc
+  custSvc -> custSvc : Validate định dạng SĐT (LEN >= 10), họ tên & độ mạnh mật khẩu
+
+  alt Dữ liệu đầu vào không hợp lệ
+    custSvc --> authCtrl : Lỗi dữ liệu không hợp lệ
+    deactivate custSvc
+    authCtrl --> portalUI : HTTP 400 Bad Request
+    deactivate authCtrl
+    portalUI --> member : Hiển thị thông báo lỗi tại trường nhập liệu
+  else Dữ liệu hợp lệ
+    custSvc -> db : SELECT customer_id FROM customers WHERE phone = @phone
+    activate db
+    db --> custSvc : Kết quả kiểm tra trùng SĐT
+    deactivate db
+
+    alt SĐT đã tồn tại trong hệ thống (vi phạm phone UNIQUE)
+      custSvc --> authCtrl : Lỗi trùng số điện thoại
+      deactivate custSvc
+      authCtrl --> portalUI : HTTP 409 Conflict
+      deactivate authCtrl
+      portalUI --> member : Thông báo SĐT đã được đăng ký, gợi ý đăng nhập lại
+    else SĐT chưa tồn tại
+
+      opt Xác thực số điện thoại bằng mã OTP
+        custSvc -> otpCache : Sinh & lưu mã OTP (kèm thời hạn hiệu lực)
+        activate otpCache
+        otpCache --> custSvc : Lưu OTP thành công
+        deactivate otpCache
+        custSvc -> otpUI : Gửi mã OTP xác thực tới SĐT
+        activate otpUI
+        otpUI --> member : Chuyển mã OTP qua SMS
+        deactivate otpUI
+        member -> portalUI : Nhập mã OTP xác nhận
+        portalUI -> authCtrl : POST /api/v1/portal/auth/verify-otp
+        authCtrl -> custSvc : verifyOtp(phone, otpCode)
+        custSvc -> otpCache : Đối chiếu & kiểm tra hạn OTP
+        activate otpCache
+        otpCache --> custSvc : Kết quả kiểm tra OTP
+        deactivate otpCache
+        alt OTP sai hoặc hết hạn
+          custSvc --> authCtrl : Lỗi xác thực OTP
+          authCtrl --> portalUI : HTTP 400 Bad Request
+          portalUI --> member : Thông báo mã OTP không đúng hoặc đã hết hạn
+        else OTP hợp lệ
+          custSvc -> otpCache : Xóa OTP đã sử dụng
+          activate otpCache
+          otpCache --> custSvc : OK
+          deactivate otpCache
+        end
+      end
+
+      custSvc -> custSvc : Băm mật khẩu an toàn (bcrypt)
+      custSvc -> cardSvc : generateCardCode() (mã Barcode/QR duy nhất)
+      activate cardSvc
+      cardSvc --> custSvc : card_code (EMK-...) & card_issued_date
+      deactivate cardSvc
+
+      custSvc -> db : BEGIN TRAN: Lấy tier_id mặc định 'STANDARD' từ customer_tiers;\nINSERT INTO customers (phone, full_name, password_hash, card_code,\ntier_id = STANDARD, quarter_spend = 0, card_issued_date); COMMIT
+      activate db
+      db --> custSvc : Lưu thành công (customer_id)
+      deactivate db
+
+      custSvc --> authCtrl : Hồ sơ hội viên & thẻ điện tử STANDARD (ẩn password_hash)
+      deactivate custSvc
+      authCtrl --> portalUI : HTTP 201 Created (kèm JWT phiên đăng nhập)
+      deactivate authCtrl
+      portalUI --> member : Hiển thị đăng ký thành công & thẻ điện tử Barcode/QR hạng STANDARD
+    end
+  end
+  deactivate portalUI
+end
+
+group (b) Cập nhật hồ sơ cá nhân (updateProfile)
+  member -> portalUI : Mở Hồ sơ cá nhân, sửa họ tên/email/địa chỉ/ngày sinh & bấm Lưu
+  activate portalUI
+  portalUI -> profileCtrl : PUT /api/v1/portal/profile (Authorization: Bearer JWT)
+  activate profileCtrl
+  profileCtrl -> profileCtrl : Xác thực JWT & kiểm tra vai trò Customer
+
+  alt Phiên đăng nhập hết hạn hoặc không hợp lệ
+    profileCtrl --> portalUI : HTTP 401 Unauthorized
+    deactivate profileCtrl
+    portalUI --> member : Yêu cầu đăng nhập lại
+  else Phiên hợp lệ
+    profileCtrl -> custSvc : updateProfile(customerId, updateDto)
+    activate custSvc
+    custSvc -> custSvc : Validate trường cập nhật (chặn sửa phone UNIQUE,\ncard_code, tier_id và quarter_spend)
+
+    alt Dữ liệu cập nhật không hợp lệ
+      custSvc --> profileCtrl : Lỗi validation
+      deactivate custSvc
+      profileCtrl --> portalUI : HTTP 400 Bad Request
+      deactivate profileCtrl
+      portalUI --> member : Hiển thị lỗi nhập liệu tương ứng
+    else Dữ liệu hợp lệ
+      custSvc -> db : UPDATE customers SET full_name = @name, email = @email,\naddress = @addr, updated_at = GETDATE() WHERE customer_id = @id
+      activate db
+      db --> custSvc : Cập nhật thành công (1 row affected)
+      deactivate db
+      custSvc --> profileCtrl : Hồ sơ sau cập nhật (ẩn password_hash)
+      deactivate custSvc
+      profileCtrl --> portalUI : HTTP 200 OK
+      deactivate profileCtrl
+      portalUI --> member : Hiển thị thông báo cập nhật hồ sơ thành công & dữ liệu mới
+    end
+  end
+  deactivate portalUI
+end
+@enduml

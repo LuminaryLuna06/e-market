@@ -1,0 +1,139 @@
+@startuml
+title TK-UC01: Cấu hình ngưỡng cảnh báo tồn kho & Tự động phát cảnh báo (StockAlertObserver + Socket.IO)
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quản lý kho\n(WarehouseManager)" as mgr
+actor "Nhân viên cửa hàng /\nThủ kho" as staff
+boundary "InventoryPolicyUI\n(Web Cấu hình Min / Max / Cận date)" as ui
+boundary "AlertNotificationUI\n(Socket.IO Toast / Bell)" as notifyUI
+control "InventoryPolicyController\n(/api/v1/inventory/policies)" as ctrl
+control "InventoryPolicyService" as svc
+control "EventEmitter\n(@nestjs/event-emitter)" as emitter
+control "StockAlertObserver" as observer
+control "AlertsGateway\n(Socket.IO)" as ws
+entity "inventory_policies" as polDB
+entity "inventory_balances" as balDB
+entity "product_batches" as batchDB
+entity "stock_alerts" as alertDB
+entity "audit_logs" as auditDB
+
+group Luồng 1: Quản lý kho cấu hình ngưỡng Min / Max / Cận date
+    mgr -> ui : Mở màn hình Cấu hình ngưỡng tồn kho\ncho cặp (warehouse_id, product_id)
+    activate ui
+    ui -> ctrl : GET /api/v1/inventory/policies?warehouse_id={wh}&product_id={pid}
+    activate ctrl
+    ctrl -> svc : getPolicies(warehouseId, productId)
+    activate svc
+    svc -> polDB : SELECT min_qty, max_qty, reorder_point, near_expiry_days
+    activate polDB
+    polDB --> svc : Ngưỡng hiện tại
+    deactivate polDB
+    svc --> ctrl : PolicyDTO
+    deactivate svc
+    ctrl --> ui : 200 OK
+    deactivate ctrl
+    ui --> mgr : Hiển thị cấu hình ngưỡng hiện hành
+
+    mgr -> ui : Nhập min_qty, max_qty, reorder_point, near_expiry_days\nvà nhấn "Lưu cấu hình"
+    ui -> ui : Validate cơ bản (min_qty >= 0, max_qty >= min_qty, near_expiry_days > 0)
+
+    alt Ngưỡng cấu hình không hợp lệ (ví dụ max_qty < min_qty)
+        ui --> mgr : Hiển thị lỗi kiểm tra dữ liệu (MS01: max_qty phải >= min_qty)
+    else Ngưỡng hợp lệ
+        ui -> ctrl : PUT /api/v1/inventory/policies\n{warehouse_id, product_id, min_qty, max_qty, reorder_point, near_expiry_days}
+        activate ctrl
+        ctrl -> svc : upsertPolicy(dto, currentUser)
+        activate svc
+        svc -> polDB : UPSERT inventory_policies\n(warehouse_id, product_id, min_qty, max_qty, reorder_point, near_expiry_days)
+        activate polDB
+        polDB --> svc : Policy đã lưu
+        deactivate polDB
+        svc -> auditDB : INSERT audit_logs (action = 'UPDATE_INVENTORY_POLICY')
+        activate auditDB
+        auditDB --> svc : OK
+        deactivate auditDB
+
+        svc -> emitter : emit('stock.changed', {warehouseId, productId, triggeredBy: 'POLICY_UPDATED'})
+        svc --> ctrl : PolicyDTO
+        deactivate svc
+        ctrl --> ui : 200 OK
+        deactivate ctrl
+        ui --> mgr : Xác nhận cập nhật ngưỡng thành công (MS02)
+    end
+    deactivate ui
+end
+
+group Luồng 2: StockAlertObserver tự động đánh giá & đẩy cảnh báo Socket.IO real-time
+    note over emitter, observer
+        Kích hoạt mỗi khi tồn kho thay đổi (POS COMPLETED,
+        NK-UC04 RECEIVED, XK-UC03 ISSUED, TK-UC02 TRANSFER)
+        hoặc ngay sau khi Quản lý kho cập nhật ngưỡng mới.
+    end note
+
+    emitter -> observer : on('stock.changed', {warehouseId, productId, triggeredBy})
+    activate observer
+
+    observer -> balDB : SELECT quantity_on_hand, quantity_reserved, quantity_available\nFROM inventory_balances WHERE warehouse_id, product_id
+    activate balDB
+    balDB --> observer : balance
+    deactivate balDB
+
+    observer -> polDB : SELECT min_qty, max_qty, near_expiry_days\nFROM inventory_policies WHERE warehouse_id, product_id
+    activate polDB
+    polDB --> observer : policy
+    deactivate polDB
+
+    observer -> batchDB : SELECT batch_id, batch_no, expiry_date, qty_remaining\nFROM product_batches\nWHERE warehouse_id, product_id AND qty_remaining > 0\nAND expiry_date <= DATEADD(day, near_expiry_days, GETDATE())
+    activate batchDB
+    batchDB --> observer : nearExpiryBatches[]
+    deactivate batchDB
+
+    alt quantity_available <= 0
+        observer -> alertDB : Tạo/giữ cảnh báo OUT_OF_STOCK (PENDING);\nchuyển LOW_STOCK cũ sang RESOLVED
+        activate alertDB
+        alertDB --> observer : alert(OUT_OF_STOCK)
+        deactivate alertDB
+    else 0 < quantity_available < min_qty
+        observer -> alertDB : Tạo/giữ cảnh báo LOW_STOCK (PENDING);\nchuyển OUT_OF_STOCK / OVER_STOCK cũ sang RESOLVED
+        activate alertDB
+        alertDB --> observer : alert(LOW_STOCK)
+        deactivate alertDB
+    else max_qty > 0 AND quantity_available > max_qty
+        observer -> alertDB : Tạo/giữ cảnh báo OVER_STOCK (PENDING);\nchuyển LOW_STOCK / OUT_OF_STOCK cũ sang RESOLVED
+        activate alertDB
+        alertDB --> observer : alert(OVER_STOCK)
+        deactivate alertDB
+    else Tồn kho nằm trong khoảng an toàn (min_qty <= available <= max_qty)
+        observer -> alertDB : UPDATE stock_alerts SET status = 'RESOLVED', resolved_at = NOW\n(cho OUT_OF_STOCK / LOW_STOCK / OVER_STOCK đang PENDING)
+        activate alertDB
+        alertDB --> observer : resolvedCount
+        deactivate alertDB
+    end
+
+    opt Tồn tại lô cận hạn sử dụng (nearExpiryBatches.length > 0)
+        observer -> alertDB : Tạo/giữ cảnh báo NEAR_EXPIRY (PENDING)\nkèm batch_no & expiry_date
+        activate alertDB
+        alertDB --> observer : alert(NEAR_EXPIRY)
+        deactivate alertDB
+    end
+
+    opt Có cảnh báo PENDING mới hoặc thay đổi trạng thái
+        observer -> ws : emit('stock:alert', {alertType, warehouseId, productId, quantityAvailable, batchInfo})
+        activate ws
+        ws -> notifyUI : Đẩy sự kiện Socket.IO real-time tới client trực tuyến
+        activate notifyUI
+        notifyUI --> mgr : Hiển thị toast & cập nhật badge cảnh báo (LOW_STOCK / OVER_STOCK / OUT_OF_STOCK / NEAR_EXPIRY)
+        notifyUI --> staff : Hiển thị cảnh báo tồn kho tại cửa hàng / kho phụ trách
+        deactivate notifyUI
+        deactivate ws
+    end
+
+    deactivate observer
+end
+
+@enduml

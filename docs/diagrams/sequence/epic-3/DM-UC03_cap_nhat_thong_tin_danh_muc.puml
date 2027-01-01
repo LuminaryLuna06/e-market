@@ -1,0 +1,96 @@
+@startuml
+title EPIC-03 | DM-UC03: Cap nhat thong tin danh muc (Optimistic Locking & Audit Log)
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quan ly danh muc\n(StoreManager)" as manager
+boundary "CatalogListView\n(BaseCrudLayout)" as listUI
+boundary "EditCatalogForm\n(Khoa truong Ma)" as editUI
+control "UpdateCatalogController" as ctrl
+control "AuthorizationService" as authSvc
+control "SyncService" as syncSvc
+entity "UserAccount\n(user_accounts)" as userEnt
+entity "Product / Category\n(products / categories)" as catEnt
+entity "AuditLog\n(audit_logs - append-only)" as auditEnt
+
+manager -> listUI : Nhan "Sua" tren ban ghi danh muc
+listUI -> ctrl : GET /api/v1/catalog/{type}/{id}/edit
+ctrl -> authSvc : checkRole(token, STORE_MANAGER)
+authSvc -> userEnt : findById(userId)
+userEnt --> authSvc : UserAccount (role)
+authSvc --> ctrl : authorized
+
+alt Khong co quyen cap nhat (tai khoan chi nhanh read-only)
+  ctrl --> listUI : 403 Forbidden
+  listUI --> manager : Tu choi thao tac chinh sua
+else Du quyen Quan ly danh muc
+  ctrl -> catEnt : findById(catalogType, id)
+  catEnt --> ctrl : currentRecord (data, version=v)
+  alt Ban ghi khong ton tai
+    ctrl --> listUI : 404 Not Found (UpdateResult.NOT_FOUND)
+    listUI --> manager : Thong bao ban ghi khong con ton tai
+  else Tai du lieu thanh cong
+    ctrl --> editUI : 200 OK (currentRecord, version=v)
+    editUI --> manager : Hien thi form sua (KHOA truong Ma SKU / Category Code khong cho sua)
+
+    manager -> editUI : Cap nhat ten / gia ban / barcode / trang thai (vd: kich hoat lai) & nhan "Luu"
+    editUI -> ctrl : PUT /api/v1/catalog/{type}/{id} (updatedFields, expectedVersion=v)
+    note right of editUI
+      Truong Ma (SKU / code) bi khoa bat bien (immutable).
+      Gui kem expectedVersion de kiem tra Optimistic Locking.
+    end note
+
+    ctrl -> authSvc : verifyRole(token, STORE_MANAGER)
+    authSvc --> ctrl : valid = true
+
+    ctrl -> ctrl : validateFields(bat buoc, gia ban >= 0, giu nguyen Ma)
+    alt Du lieu khong hop le
+      ctrl --> editUI : 400 Bad Request (MS03: fieldErrors)
+      editUI --> manager : To do o loi & hien thi MS03 (Du lieu khong hop le)
+    else Kiem tra tinh duy nhat Barcode (neu co thay doi)
+      ctrl -> catEnt : existsOtherByBarcode(id, newBarcode)
+      catEnt --> ctrl : isBarcodeDuplicate
+      alt Barcode da ton tai o ban ghi khac
+        ctrl --> editUI : 400 Bad Request (MS03: Barcode bi trung)
+        editUI --> manager : To do o Barcode & hien thi MS03
+      else Du lieu hop le & Barcode duy nhat
+        group ACID Transaction (Optimistic Locking - eMarketDB)
+          ctrl -> catEnt : updateIfVersionMatches(id, expectedVersion=v, newData, version=v+1)
+          note right of catEnt
+            UPDATE ... SET ..., version = version + 1
+            WHERE id = :id AND version = :expectedVersion
+          end note
+          catEnt --> ctrl : affectedRows
+
+          alt affectedRows == 0 (lech version do nguoi khac vua sua)
+            ctrl --> editUI : 409 Conflict (UpdateResult.CONFLICT, MS01)
+            editUI --> manager : Hien thi MS01 (Ban ghi vua duoc nguoi khac cap nhat. Tai lai du lieu moi)
+            opt Nguoi dung nhan "Tai lai du lieu moi"
+              manager -> editUI : Nhan "Tai lai"
+              editUI -> ctrl : GET /api/v1/catalog/{type}/{id}/edit
+              ctrl -> catEnt : findById(catalogType, id)
+              catEnt --> ctrl : latestRecord (version=v+1)
+              ctrl --> editUI : 200 OK (latestRecord)
+              editUI --> manager : Cap nhat form voi du lieu & version moi nhat
+            end
+          else affectedRows == 1 (UpdateResult.SUCCESS)
+            opt Thay doi gia ban niem yet hoac trang thai hoat dong (gom kich hoat lai)
+              ctrl -> auditEnt : append(UPDATE, targetEntity, id, fieldName, oldValue, newValue, modifiedBy, modifiedAt)
+              auditEnt --> ctrl : auditLogId
+            end
+            ctrl -> syncSvc : triggerCatalogSync(catalogType, id)
+            syncSvc --> ctrl : SyncStatus (SUCCESS / FAILED)
+            ctrl --> editUI : 200 OK (UpdateResult.SUCCESS, MS02, version=v+1)
+            editUI --> listUI : Dong form & lam moi bang danh sach
+            listUI --> manager : Hien thi MS02 (Cap nhat thong tin danh muc thanh cong)
+          end
+        end
+      end
+    end
+  end
+end
+
+@enduml

@@ -1,0 +1,80 @@
+@startuml
+title POS-UC07: Chốt đơn COMPLETED (FEFO + UPDLOCK), Cộng điểm & Hiển thị Hóa đơn Web
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Nhân viên thu ngân" as cashier
+actor "Khách hàng" as customer
+actor "Quản lý kho /\nQuản lý cửa hàng" as whManager
+
+boundary "Màn hình Hóa đơn Web\n(PosReceiptUI)" as receiptUI
+boundary "Kênh cảnh báo Realtime\n(AlertsSocketBoundary)" as alertUI
+
+control "PosCheckoutController" as chkCtrl
+control "PosCheckoutService" as chkSvc
+control "EventEmitter\n(stock.changed)" as evtBus
+control "StockAlertObserver" as observer
+
+entity "Orders & Items DB\n(orders, order_items)" as orderDB
+entity "InventoryBalances DB\n(inventory_balances)" as invDB
+entity "ProductBatches DB\n(product_batches)" as batchDB
+entity "Loyalty & Customers DB\n(loyalty_accounts, customers)" as loyaltyDB
+entity "StockAlerts DB\n(stock_alerts)" as alertDB
+
+cashier -> receiptUI : Kích hoạt hoàn tất đơn sau khi thanh toán thành công (từ POS-UC06)
+receiptUI -> chkCtrl : POST /api/v1/pos/orders/{orderId}/checkout {payment_id}
+chkCtrl -> chkSvc : completeOrder(orderId, paymentId)
+
+group ACID $transaction (SQL Server - WITH (UPDLOCK, ROWLOCK))
+  chkSvc -> orderDB : Đọc đơn DRAFT, danh sách order_items & xác nhận payment SUCCEEDED
+  orderDB --> chkSvc : Chi tiết đơn & các dòng hàng
+
+  loop Với từng sản phẩm trong order_items (tại warehouse_id ánh xạ 1-1 store_id)
+    chkSvc -> invDB : SELECT quantity_on_hand, quantity_available\nFROM inventory_balances WITH (UPDLOCK, ROWLOCK)
+    invDB --> chkSvc : Số tồn khả dụng hiện tại
+
+    alt Tồn khả dụng không đủ (quantity_available < qty)
+      chkSvc -> orderDB : ROLLBACK toàn bộ transaction (không trừ tồn, không chốt đơn)
+      chkSvc --> chkCtrl : Ném lỗi 400 (MS12: Xung đột hết hàng - chống âm kho tuyệt đối)
+      chkCtrl --> receiptUI : HTTP 400 + mã lỗi MS12 (kèm cờ hoàn tiền/xử lý thủ công)
+      receiptUI --> cashier : Báo hết tồn khi chốt đơn, hướng dẫn hoàn tiền/điều chỉnh giỏ hàng
+    else Đủ tồn khả dụng (chống âm kho)
+      chkSvc -> batchDB : SELECT batch_id, qty_remaining FROM product_batches WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id=? AND product_id=? AND qty_remaining > 0\nORDER BY expiry_date ASC, batch_id ASC (FEFO)
+      batchDB --> chkSvc : Danh sách lô ưu tiên gần hết hạn nhất
+      chkSvc -> batchDB : UPDATE product_batches trừ qty_remaining lần lượt theo FEFO
+      batchDB --> chkSvc : Đã cập nhật lô hàng
+      chkSvc -> invDB : UPDATE inventory_balances giảm quantity_on_hand & quantity_available
+      invDB --> chkSvc : Đã cập nhật tồn kho chi nhánh (CHECK >= 0)
+    end
+  end
+
+  opt Đơn có định danh hội viên (customer_id != null)
+    chkSvc -> chkSvc : Tính điểm cộng mới: points_earned = FLOOR(total_amount / 10.000 VNĐ)
+    chkSvc -> loyaltyDB : UPDATE loyalty_accounts: trừ points_redeemed, cộng points_earned\nvà cộng quarter_spend += total_amount vào bảng customers
+    loyaltyDB --> chkSvc : Đã cập nhật ví điểm & chi tiêu Quý
+  end
+
+  chkSvc -> orderDB : UPDATE orders SET status='COMPLETED', order_no='HD-...',\npoints_earned=?, completed_at=NOW() (bất biến, cấm sửa/xóa)
+  orderDB --> chkSvc : Đã chốt hóa đơn COMPLETED (COMMIT)
+end
+
+== Phát sự kiện cảnh báo tồn kho (Observer Pattern) ==
+chkSvc -> evtBus : emit('stock.changed', {warehouseId, productIds, triggeredBy: 'POS_ORDER'})
+evtBus -> observer : handleStockChanged(payload)
+observer -> alertDB : Kiểm tra ngưỡng Min/Max/OUT_OF_STOCK/NEAR_EXPIRY & ghi stock_alerts
+alertDB --> observer : Cảnh báo mới (nếu có)
+opt Phát sinh cảnh báo tồn kho mới
+  observer -> alertUI : Phát Socket.IO sự kiện 'stock:alert'
+  alertUI --> whManager : Hiển thị cảnh báo tồn kho thời gian thực trên màn hình quản trị
+end
+
+== Hiển thị hóa đơn điện tử trên trình duyệt (không dùng máy in nhiệt 80mm) ==
+chkSvc --> chkCtrl : ReceiptDTO {order_no, items, tier, discount, points_earned, payment}
+chkCtrl --> receiptUI : HTTP 200 OK
+receiptUI --> cashier : Hiển thị hóa đơn đầy đủ trên trình duyệt Web
+receiptUI --> customer : Khách hàng xem/chụp hóa đơn điện tử trực tiếp trên màn hình
+
+@enduml

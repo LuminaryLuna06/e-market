@@ -1,0 +1,112 @@
+@startuml
+title EPIC-03 | DM-UC01b: Import hang loat danh muc tu file Excel (.xlsx)
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quan ly danh muc\n(StoreManager)" as manager
+boundary "CatalogListView\n(BaseCrudLayout)" as listUI
+boundary "ExcelImportPopup\n(Upload .xlsx / Tai bao cao loi)" as importUI
+control "CreateCatalogController" as ctrl
+control "AuthorizationService" as authSvc
+control "ExcelImportService\n(exceljs)" as excelSvc
+control "SyncService" as syncSvc
+entity "UserAccount\n(user_accounts)" as userEnt
+entity "Product / Category\n(products / categories)" as catEnt
+entity "AuditLog\n(audit_logs - append-only)" as auditEnt
+
+note over listUI, ctrl
+  Luu y truy vet danh so UC:
+  - Form-No.4-CD-Epic3-v2: DM-UC01 = Tao moi (thu cong + import Excel), DM-UC02 = Xem.
+  - README.md (ban cu): dao nguoc DM-UC01 = Xem, DM-UC02 = Them moi.
+  So do nay bam theo chuan Form-No.4-CD-Epic3-v2 (DM-UC01b: import Excel).
+end note
+
+manager -> listUI : Nhan "Import Excel" tren tab San pham / Nganh hang
+listUI -> ctrl : checkImportPermission(token)
+ctrl -> authSvc : checkRole(token, STORE_MANAGER)
+authSvc -> userEnt : findById(userId)
+userEnt --> authSvc : UserAccount (role)
+authSvc --> ctrl : authorized
+
+alt Khong co quyen Import
+  ctrl --> listUI : 403 Forbidden
+  listUI --> manager : Tu choi thao tac Import Excel
+else Du quyen Quan ly danh muc
+  ctrl --> listUI : OK
+  listUI --> importUI : Mo ExcelImportPopup (kem link tai template chuan)
+  importUI --> manager : Hien thi popup chon file .xlsx
+
+  opt Nguoi dung tai file mau chuan
+    manager -> importUI : Nhan "Tai file mau"
+    importUI -> ctrl : GET /api/v1/catalog/{type}/import-template
+    ctrl -> excelSvc : generateTemplate(catalogType)
+    excelSvc --> ctrl : templateFile.xlsx
+    ctrl --> importUI : Tra ve file mau .xlsx
+    importUI --> manager : Tai xuong file mau chuan
+  end
+
+  manager -> importUI : Chon file .xlsx & nhan "Tai len / Import"
+  importUI -> ctrl : POST /api/v1/catalog/{type}/import (file, catalogType)
+  ctrl -> authSvc : verifyRole(token, STORE_MANAGER)
+  authSvc --> ctrl : valid = true
+
+  ctrl -> excelSvc : parseAndValidateHeader(file, catalogType)
+  excelSvc --> ctrl : headerValid, rows (List<RowData>)
+
+  alt Sai dinh dang file hoac cau truc tieu de cot khong dung mau chuan
+    ctrl --> importUI : 400 Bad Request (MS04)
+    importUI --> manager : Hien thi MS04 (File Excel khong dung cau truc mau chuan)
+  else Cau truc file hop le
+    ctrl -> excelSvc : validateRows(rows, catalogType)
+    loop Kiem tra tung dong du lieu (RowData)
+      excelSvc -> excelSvc : Kiem tra truong bat buoc, gia ban >= 0, trung trong file
+      excelSvc -> catEnt : existsByCodeOrBarcode(row.code, row.barcode)
+      catEnt --> excelSvc : exists (true/false)
+      alt Dong hop le
+        excelSvc -> excelSvc : Dua vao validRows
+      else Dong co loi
+        excelSvc -> excelSvc : Ghi RowError (rowIndex, message/ly do)
+      end
+    end
+    excelSvc --> ctrl : validRows, rowErrors (List<RowError>)
+
+    opt Co it nhat 1 dong hop le (validRows.size > 0)
+      group ACID Transaction (eMarketDB)
+        loop Voi moi dong trong validRows
+          ctrl -> catEnt : insert(row, status=ACTIVE, version=1)
+          catEnt --> ctrl : createdRecord
+          ctrl -> auditEnt : append(CREATE, targetEntity, createdRecord.id, newValue, modifiedBy)
+          auditEnt --> ctrl : auditLogId
+        end
+      end
+
+      alt Loi ket noi CSDL khi luu hang loat
+        ctrl --> importUI : 500 Internal Error (MS01, rollback)
+        importUI --> manager : Hien thi MS01 (Loi ket noi CSDL. Du lieu chua duoc luu)
+      else Luu thanh cong validRows
+        ctrl -> syncSvc : triggerCatalogSync(catalogType, batchIds)
+        syncSvc --> ctrl : SyncStatus (SUCCESS / FAILED)
+      end
+    end
+
+    alt Khong co dong loi (failCount == 0)
+      ctrl --> importUI : 200 OK (ImportResult: successCount=X, failCount=0, errorReport=null, MS03)
+      importUI --> listUI : Lam moi bang danh sach
+      listUI --> manager : Hien thi MS03 (Import thanh cong X ban ghi)
+    else Co dong loi (failCount > 0)
+      ctrl -> excelSvc : buildErrorReport(rowErrors)
+      excelSvc --> ctrl : errorReport.xlsx (so dong, ly do loi)
+      ctrl --> importUI : 200 OK (ImportResult: successCount=X, failCount=Y, errorReport, MS06)
+      importUI --> manager : Hien thi MS06 (X thanh cong, Y loi) & cung cap link tai bao cao loi
+      opt Nguoi dung tai bao cao dong loi
+        manager -> importUI : Nhan "Tai file bao cao loi"
+        importUI --> manager : Tai xuong errorReport.xlsx
+      end
+    end
+  end
+end
+
+@enduml

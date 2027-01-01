@@ -1,0 +1,87 @@
+@startuml
+title POS-UC06: Xử lý thanh toán Tiền mặt & Mô phỏng Chuyển khoản VietQR / Thẻ qua Sandbox
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Khách hàng" as customer
+actor "Nhân viên thu ngân" as cashier
+actor "VietQR / EFTPOS\nSandbox" as sandbox
+
+boundary "Màn hình Thanh toán POS\n(PosPaymentUI)" as payUI
+boundary "Cổng mô phỏng Webhook\n(PaymentSandboxBoundary)" as payHook
+
+control "PosPaymentController" as payCtrl
+control "PosPaymentService" as paySvc
+
+entity "Orders DB\n(orders - DRAFT)" as orderDB
+entity "Payments DB\n(payments)" as payDB
+
+customer -> payUI : Xác nhận phương thức thanh toán trên màn hình POS Web
+cashier -> payUI : Chọn "Thanh toán" cho đơn DRAFT (hiển thị total_amount)
+
+alt Phương thức 1: Tiền mặt (CASH)
+  note over customer, cashier : Khách đưa tiền mặt thanh toán tại quầy
+  cashier -> payUI : Chọn "Tiền mặt" & nhập amount_received
+  payUI -> payUI : Tự động tính tiền thừa change_amount = amount_received - total_amount
+
+  alt amount_received < total_amount (Thiếu tiền)
+    payUI --> cashier : Báo lỗi tại chỗ (MS21: Số tiền khách đưa chưa đủ) & khóa nút xác nhận
+  else amount_received >= total_amount
+    cashier -> payUI : Bấm "Xác nhận đã thu tiền mặt"
+    payUI -> payCtrl : POST /api/v1/pos/orders/{orderId}/pay {method: 'CASH', amount_received}
+    payCtrl -> paySvc : recordCashPayment(orderId, amountReceived)
+    paySvc -> orderDB : Kiểm tra đơn DRAFT & total_amount
+    orderDB --> paySvc : Thông tin đơn DRAFT
+    paySvc -> payDB : INSERT payments (method='CASH', amount_received, change_amount, status='SUCCEEDED')
+    payDB --> paySvc : payment_id
+    paySvc --> payCtrl : Thanh toán tiền mặt thành công (chuyển sang POS-UC07 chốt đơn)
+    payCtrl --> payUI : HTTP 200 OK {payment_id, change_amount, nextStep: 'COMPLETE_ORDER'}
+    payUI --> cashier : Hiển thị số tiền thừa phải trả lại khách & tự kích hoạt chốt đơn (POS-UC07)
+  end
+
+else Phương thức 2: Chuyển khoản VietQR động / Thẻ (mô phỏng Sandbox)
+  cashier -> payUI : Chọn "Chuyển khoản VietQR / Thẻ (Sandbox)"
+  payUI -> payCtrl : POST /api/v1/pos/orders/{orderId}/payments/init {method: 'BANK_TRANSFER'}
+  payCtrl -> paySvc : initSandboxPayment(orderId)
+  paySvc -> orderDB : Kiểm tra đơn DRAFT & lấy total_amount
+  orderDB --> paySvc : Thông tin đơn hàng
+  paySvc -> payDB : INSERT payments (method='BANK_TRANSFER', change_amount=0, status='PENDING')
+  payDB --> paySvc : payment_id & transaction_ref
+  paySvc -> payHook : Yêu cầu tạo phiên VietQR động / giao dịch EFTPOS Sandbox
+  payHook -> sandbox : POST /sandbox/vietqr/create {transaction_ref, amount: total_amount}
+  sandbox --> payHook : Trả qr_payload & payment_url (hết hạn sau 180s)
+  payHook --> paySvc : Thông tin QR động
+  paySvc --> payCtrl : InitPaymentDTO {payment_id, transaction_ref, qr_payload, expires_in}
+  payCtrl --> payUI : HTTP 201 Created
+  payUI --> cashier : Hiển thị mã VietQR động trên trình duyệt (change_amount = 0)
+  payUI --> customer : Khách hàng quét QR / mô phỏng xác nhận thẻ
+
+  alt Webhook trả kết quả THÀNH CÔNG (trong thời gian chờ)
+    sandbox -> payHook : Webhook callback {transaction_ref, status: 'PAID', signature}
+    payHook -> payCtrl : POST /api/v1/pos/payments/webhook (đã xác minh chữ ký)
+    payCtrl -> paySvc : handleWebhook(transactionRef, 'PAID')
+    paySvc -> payDB : UPDATE payments SET status='SUCCEEDED', paid_at=NOW()
+    payDB --> paySvc : Đã xác nhận thanh toán điện tử
+    paySvc --> payCtrl : OK
+    payCtrl --> payHook : HTTP 200 OK
+    payHook --> sandbox : ACK Webhook
+    paySvc -> payUI : Thông báo realtime payment:succeeded qua WebSocket/polling
+    payUI --> cashier : Hiển thị "Thanh toán thành công" & chuyển sang chốt đơn (POS-UC07)
+  else Khách hủy thanh toán hoặc hết thời gian chờ (Timeout 180s)
+    opt Khách yêu cầu hủy hoặc đổi phương thức
+      cashier -> payUI : Bấm "Hủy giao dịch QR/Thẻ"
+      payUI -> payCtrl : POST /api/v1/pos/payments/{paymentId}/cancel
+    end
+    payCtrl -> paySvc : markPaymentFailedOrCancelled(paymentId)
+    paySvc -> payDB : UPDATE payments SET status='FAILED_OR_CANCELLED'
+    payDB --> paySvc : Đã cập nhật
+    paySvc --> payCtrl : Giao dịch không thành công
+    payCtrl --> payUI : HTTP 200 OK {status: 'CANCELLED_OR_TIMEOUT'}
+    payUI --> cashier : Giữ nguyên đơn DRAFT, mời chọn lại phương thức thanh toán
+  end
+end
+
+@enduml

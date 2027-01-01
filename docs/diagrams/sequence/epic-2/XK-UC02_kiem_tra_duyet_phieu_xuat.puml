@@ -1,0 +1,148 @@
+@startuml
+title XK-UC02 (XK-UC-2): Kiểm tra & Duyệt / Từ chối phiếu xuất kho (Nguyên tắc 4 mắt)
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quản lý kho\n(WarehouseManager)" as mgr
+actor "Thủ kho\n(Người lập phiếu)" as staff
+boundary "GoodsIssueApprovalUI\n(Web Màn hình Duyệt phiếu xuất)" as ui
+boundary "AlertNotificationUI\n(Socket.IO Toast / Bell)" as notifyUI
+control "GoodsIssueController\n(/api/v1/inventory/issues/:id/approve)" as ctrl
+control "GoodsIssueService" as svc
+control "AlertsGateway\n(Socket.IO)" as ws
+entity "goods_issues" as giDB
+entity "goods_issue_items" as giiDB
+entity "inventory_balances" as balDB
+entity "product_batches" as batchDB
+entity "audit_logs" as auditDB
+
+mgr -> ui : Mở chi tiết phiếu xuất kho PENDING_APPROVAL
+activate ui
+ui -> ctrl : GET /api/v1/inventory/issues/:id
+activate ctrl
+ctrl -> svc : getIssueDetailWithStockCheck(id)
+activate svc
+svc -> giDB : SELECT goods_issues WHERE id = :id
+activate giDB
+giDB --> svc : Thông tin phiếu (status, created_by, issue_type, dest_warehouse_id)
+deactivate giDB
+svc -> giiDB : SELECT * FROM goods_issue_items WHERE issue_id = :id
+activate giiDB
+giiDB --> svc : Danh sách sản phẩm & lô FEFO dự kiến xuất
+deactivate giiDB
+svc -> balDB : SELECT quantity_on_hand, quantity_reserved, quantity_available\ntại kho nguồn cho từng product_id
+activate balDB
+balDB --> svc : Số liệu tồn khả dụng hiện tại
+deactivate balDB
+svc -> batchDB : SELECT qty_remaining, expiry_date theo lô để đối chiếu FEFO
+activate batchDB
+batchDB --> svc : Tồn thực tế từng lô
+deactivate batchDB
+svc --> ctrl : GoodsIssueDetailDTO + kết quả kiểm tra sơ bộ tồn khả dụng
+deactivate svc
+ctrl --> ui : 200 OK
+deactivate ctrl
+ui --> mgr : Hiển thị chi tiết phiếu xuất, lô FEFO & so sánh quantity_available
+
+mgr -> ui : Chọn "Duyệt phiếu (APPROVED)" hoặc "Từ chối (REJECTED)" kèm lý do
+ui -> ctrl : POST /api/v1/inventory/issues/:id/approve\n{decision: 'APPROVED' | 'REJECTED', reject_reason}
+activate ctrl
+ctrl -> svc : reviewGoodsIssue(id, dto, currentUser)
+activate svc
+
+svc -> giDB : SELECT goods_issues WHERE id = :id
+activate giDB
+giDB --> svc : issue (status, created_by, warehouse_id, issue_type)
+deactivate giDB
+
+alt Phiếu không ở trạng thái PENDING_APPROVAL
+    svc --> ctrl : Throw ConflictException (MS05: Phiếu xuất không ở trạng thái chờ duyệt)
+    ctrl --> ui : 409 Conflict
+    ui --> mgr : Thông báo trạng thái phiếu không hợp lệ
+else Vi phạm nguyên tắc 4 mắt (issue.created_by == currentUser.id)
+    svc --> ctrl : Throw ForbiddenException\n(MS03: Người duyệt phải khác người lập phiếu - nguyên tắc 4 mắt)
+    ctrl --> ui : 403 Forbidden
+    ui --> mgr : Hiển thị cảnh báo vi phạm nguyên tắc 4 mắt
+else Hợp lệ — Xử lý quyết định
+    alt decision == 'REJECTED'
+        alt Không nhập reject_reason
+            svc --> ctrl : Throw BadRequestException (MS01: Vui lòng nhập lý do từ chối)
+            ctrl --> ui : 400 Bad Request
+            ui --> mgr : Yêu cầu bổ sung lý do từ chối
+        else Có lý do từ chối
+            group BEGIN $transaction
+                svc -> giDB : UPDATE goods_issues\nSET status = 'REJECTED', approved_by = currentUser.id,\nreject_reason = dto.reject_reason, approved_at = NOW
+                activate giDB
+                giDB --> svc : OK
+                deactivate giDB
+                svc -> auditDB : INSERT audit_logs (action = 'REJECT_GOODS_ISSUE', target_id = id)
+                activate auditDB
+                auditDB --> svc : OK
+                deactivate auditDB
+                svc -> svc : COMMIT $transaction
+            end
+
+            svc -> ws : emit('issue:decided', {issueId, status: 'REJECTED', reason})
+            activate ws
+            ws -> notifyUI : Đẩy thông báo phiếu xuất bị từ chối
+            activate notifyUI
+            notifyUI --> staff : Hiển thị thông báo từ chối kèm lý do
+            deactivate notifyUI
+            deactivate ws
+
+            svc --> ctrl : GoodsIssueDTO (status = 'REJECTED')
+            ctrl --> ui : 200 OK
+            ui --> mgr : Xác nhận đã từ chối phiếu xuất
+        end
+    else decision == 'APPROVED'
+        svc -> balDB : Kiểm tra sơ bộ quantity_available >= qty_issued\ncho mọi mặt hàng (nếu không phải xuất từ phần đã giữ chỗ)
+        activate balDB
+        balDB --> svc : Tồn khả dụng sơ bộ
+        deactivate balDB
+
+        alt Không đủ tồn khả dụng sơ bộ
+            svc --> ctrl : Throw UnprocessableEntityException\n(MS08: Không đủ tồn khả dụng tại kho nguồn để duyệt)
+            ctrl --> ui : 422 Unprocessable Entity
+            ui --> mgr : Cảnh báo thiếu tồn kho khả dụng, từ chối duyệt
+        else Đủ tồn khả dụng sơ bộ
+            group BEGIN $transaction
+                svc -> giDB : UPDATE goods_issues\nSET status = 'APPROVED', approved_by = currentUser.id, approved_at = NOW
+                activate giDB
+                giDB --> svc : OK
+                deactivate giDB
+                svc -> auditDB : INSERT audit_logs (action = 'APPROVE_GOODS_ISSUE', target_id = id)
+                activate auditDB
+                auditDB --> svc : OK
+                deactivate auditDB
+                svc -> svc : COMMIT $transaction
+            end
+
+            note right of giDB
+                Trạng thái APPROVED cho phép Thủ kho xác nhận
+                xuất thực tế. Khóa cứng UPDLOCK, trừ tồn FEFO và
+                chống âm tuyệt đối được thực thi ở bước XK-UC03 (ISSUED).
+            end note
+
+            svc -> ws : emit('issue:decided', {issueId, status: 'APPROVED'})
+            activate ws
+            ws -> notifyUI : Đẩy thông báo phiếu xuất đã duyệt, sẵn sàng xuất hàng
+            activate notifyUI
+            notifyUI --> staff : Thông báo có thể tiến hành xác nhận xuất hàng (ISSUED)
+            deactivate notifyUI
+            deactivate ws
+
+            svc --> ctrl : GoodsIssueDTO (status = 'APPROVED')
+            ctrl --> ui : 200 OK
+            ui --> mgr : Xác nhận phê duyệt phiếu xuất thành công (MS02)
+        end
+    end
+end
+deactivate svc
+deactivate ctrl
+
+deactivate ui
+@enduml

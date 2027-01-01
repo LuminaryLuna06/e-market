@@ -1,0 +1,129 @@
+@startuml
+title EPIC-04 | UC-03: Tự động xét hạng thành viên định kỳ theo Quý
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Bộ lập lịch\n(Cron Scheduler)" as cron
+actor "Quản trị hệ thống\n(Super Admin)" as admin
+boundary "SchedulerTriggerBoundary\n(23:59:59 cuối Quý)" as cronUI
+boundary "AdminMonitorUI\n(/admin - Giám sát Batch)" as adminUI
+control "LoyaltyBatchController" as batchCtrl
+control "LoyaltyContextService" as loyaltySvc
+control "ILoyaltyStrategy\n(Standard / Elite / Vip)" as strategy
+control "BatchAlertService" as alertSvc
+entity "SQL Server (eMarketDB)\n[customers, customer_tiers]" as db
+entity "BatchJobLog\n(batch_evaluation_logs)" as logDb
+
+note over cronUI
+  Lịch chạy cuối Quý dương lịch (múi giờ Asia/Ho_Chi_Minh):
+  31/03, 30/06, 30/09, 31/12 lúc 23:59:59.
+  Ngưỡng ILoyaltyStrategy:
+  - STANDARD: < 2.000.000đ
+  - ELITE: 2.000.000đ - < 5.000.000đ
+  - VIP: >= 5.000.000đ
+end note
+
+cron -> cronUI : Kích hoạt sự kiện cuối Quý (quarterKey, vd: 2026-Q4)
+activate cronUI
+cronUI -> batchCtrl : runQuarterlyEvaluation(quarterKey)
+activate batchCtrl
+batchCtrl -> loyaltySvc : evaluateAllTiers(quarterKey)
+activate loyaltySvc
+
+loyaltySvc -> logDb : Kiểm tra bản ghi log theo quarterKey (idempotency check)
+activate logDb
+logDb --> loyaltySvc : Kết quả kiểm tra trạng thái kỳ Quý
+deactivate logDb
+
+alt Kỳ Quý đã được xét hạng thành công trước đó (STATUS = COMPLETED)
+  loyaltySvc --> batchCtrl : Bỏ qua thực thi (SKIPPED_ALREADY_PROCESSED)
+  deactivate loyaltySvc
+  batchCtrl --> cronUI : Phản hồi hoàn tất idempotent
+  deactivate batchCtrl
+  cronUI --> cron : Kết thúc job an toàn (không reset quarter_spend lần 2)
+else Chưa xử lý kỳ Quý này
+  loyaltySvc -> logDb : INSERT log batch (quarterKey, status = 'RUNNING', started_at)
+  activate logDb
+  logDb --> loyaltySvc : batch_log_id
+  deactivate logDb
+
+  loyaltySvc -> db : SELECT tier_id, tier_code, min_spend FROM customer_tiers
+  activate db
+  db --> loyaltySvc : Danh sách cấu hình 3 hạng (STANDARD, ELITE, VIP)
+  deactivate db
+
+  loop Duyệt từng lô hội viên (batch paging) trong customers
+    loyaltySvc -> db : BEGIN TRAN: SELECT lô customers (customer_id, tier_id, quarter_spend)\nWITH (UPDLOCK, ROWLOCK)
+    activate db
+    db --> loyaltySvc : Danh sách khách hàng trong lô
+
+    loop Với từng khách hàng trong lô
+      loyaltySvc -> strategy : evaluateTier(quarter_spend)
+      activate strategy
+      alt quarter_spend < 2.000.000đ
+        strategy --> loyaltySvc : StandardLoyaltyStrategy -> STANDARD
+      else 2.000.000đ <= quarter_spend < 5.000.000đ
+        strategy --> loyaltySvc : EliteLoyaltyStrategy -> ELITE
+      else quarter_spend >= 5.000.000đ
+        strategy --> loyaltySvc : VipLoyaltyStrategy -> VIP
+      end
+      deactivate strategy
+
+      loyaltySvc -> db : UPDATE customers SET tier_id = @newTierId,\nquarter_spend = 0, updated_at = GETDATE() WHERE customer_id = @id
+    end
+
+    alt Giao dịch lô thành công
+      loyaltySvc -> db : COMMIT TRANSACTION
+      db --> loyaltySvc : Xác nhận cập nhật lô thành công
+    else Lỗi CSDL / Timeout trong lô
+      loyaltySvc -> db : ROLLBACK TRANSACTION
+      db --> loyaltySvc : Đã hoàn tác lô lỗi
+
+      loyaltySvc -> logDb : Ghi nhận lỗi lô (status = 'FAILED', error_detail)
+      activate logDb
+      logDb --> loyaltySvc : Đã lưu log lỗi
+      deactivate logDb
+
+      loyaltySvc -> alertSvc : notifyBatchFailure(quarterKey, batchNo, errorDetail)
+      activate alertSvc
+      alertSvc -> adminUI : Đẩy cảnh báo lỗi batch xét hạng Quý
+      activate adminUI
+      adminUI --> admin : Hiển thị cảnh báo lỗi & hướng dẫn kiểm tra/chạy lại
+      deactivate adminUI
+      alertSvc --> loyaltySvc : Đã gửi cảnh báo tới AdminMonitorUI
+      deactivate alertSvc
+    end
+    deactivate db
+  end
+
+  loyaltySvc -> logDb : UPDATE batch_evaluation_logs SET status = @finalStatus,\nprocessed_count, upgraded_count, downgraded_count, finished_at
+  activate logDb
+  logDb --> loyaltySvc : Đã chốt nhật ký batch
+  deactivate logDb
+
+  loyaltySvc --> batchCtrl : Tổng kết kết quả xét hạng Quý
+  deactivate loyaltySvc
+  batchCtrl --> cronUI : Hoàn tất thực thi batch job
+  deactivate batchCtrl
+  cronUI --> cron : Xác nhận chu kỳ xét hạng đã kết thúc
+end
+deactivate cronUI
+
+opt Quản trị hệ thống kiểm tra nhật ký batch trên giao diện quản trị
+  admin -> adminUI : Xem chi tiết kết quả & trạng thái xét hạng Quý
+  activate adminUI
+  adminUI -> batchCtrl : GET /api/v1/portal/tiers/batch-logs
+  activate batchCtrl
+  batchCtrl -> logDb : SELECT danh sách lịch sử chạy batch
+  activate logDb
+  logDb --> batchCtrl : Dữ liệu log batch
+  deactivate logDb
+  batchCtrl --> adminUI : HTTP 200 OK
+  deactivate batchCtrl
+  adminUI --> admin : Hiển thị lịch sử & thống kê số lượng từng hạng
+  deactivate adminUI
+end
+@enduml

@@ -1,0 +1,68 @@
+@startuml
+title EPIC-03 | BK-UC01: Thiet lap cau hinh sao luu tu dong (Daily Backup)
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Quan tri he thong\n(SystemAdmin)" as admin
+boundary "BackupConfigView\n(Cau hinh Daily Backup)" as configUI
+control "BackupConfigController" as ctrl
+control "AuthorizationService" as authSvc
+control "BackupScheduler\n(@nestjs/schedule)" as schedulerCtrl
+entity "UserAccount\n(user_accounts - eMarketDB)" as userEnt
+entity "BackupConfig\n(backup_configs - eMarketBackupDB)" as cfgEnt
+
+admin -> configUI : Mo man hinh "Cau hinh sao luu tu dong"
+configUI -> ctrl : GET /api/v1/backup/config
+ctrl -> authSvc : checkRole(token, SYSTEM_ADMIN)
+authSvc -> userEnt : findById(userId)
+userEnt --> authSvc : UserAccount (role)
+authSvc --> ctrl : authorized
+
+alt Khong co quyen Quan tri he thong
+  ctrl --> configUI : 403 Forbidden (MS03)
+  configUI --> admin : Hien thi MS03 (Nguoi dung khong co quyen sua doi)
+else Co quyen SystemAdmin
+  ctrl -> cfgEnt : getActiveConfig()
+  cfgEnt --> ctrl : currentConfig (scheduledTime, backupDirectory, fileFormat, retentionDays)
+  ctrl --> configUI : 200 OK (currentConfig)
+  configUI --> admin : Hien thi tham so cau hinh hien tai
+
+  admin -> configUI : Nhap gio chay (HH:mm), thu muc dich tach biet, dinh dang (.bak/.zip), retention_days (N >= 1) & nhan "Luu"
+  configUI -> ctrl : PUT /api/v1/backup/config (newConfig)
+  ctrl -> authSvc : verifyRole(token, SYSTEM_ADMIN)
+  authSvc --> ctrl : valid = true
+
+  ctrl -> ctrl : validateParams(HH:mm, fileFormat in [.bak,.zip], retentionDays >= 1)
+  alt Tham so cau hinh khong hop le
+    ctrl --> configUI : 400 Bad Request (MS05: chi tiet tham so sai)
+    configUI --> admin : To do o loi & hien thi MS05 (Gia tri tham so khong hop le)
+  else Tham so hop le
+    ctrl -> ctrl : verifyDirectoryExistsAndWritable(backupDirectory, isolatedFrom=eMarketDB)
+    alt Thu muc dich khong ton tai / khong co quyen ghi / khong tach biet
+      ctrl --> configUI : 400 Bad Request (MS02)
+      configUI --> admin : To do o duong dan & hien thi MS02 (Duong dan thu muc khong hop le)
+    else Thu muc hop le
+      ctrl -> cfgEnt : saveActiveConfig(newConfig, updatedBy, updatedAt)
+      note right of cfgEnt
+        eMarketBackupDB hoan toan tach biet khoi eMarketDB.
+        Chi ton tai duy nhat 1 cau hinh active.
+      end note
+      alt Mat ket noi eMarketBackupDB khi luu
+        cfgEnt --> ctrl : DBException (giu nguyen cau hinh cu)
+        ctrl --> configUI : 500 Internal Error (MS01)
+        configUI --> admin : Hien thi MS01 (He thong dang gian doan, giu nguyen cau hinh cu)
+      else Luu cau hinh thanh cong
+        cfgEnt --> ctrl : savedConfig
+        ctrl -> schedulerCtrl : rescheduleDailyBackup(savedConfig.scheduledTime)
+        schedulerCtrl --> ctrl : cronUpdated = true
+        ctrl --> configUI : 200 OK (MS04, savedConfig)
+        configUI --> admin : Hien thi MS04 (Luu cau hinh sao luu thanh cong)
+      end
+    end
+  end
+end
+
+@enduml

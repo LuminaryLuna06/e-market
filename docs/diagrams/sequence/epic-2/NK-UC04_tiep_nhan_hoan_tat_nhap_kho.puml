@@ -1,0 +1,152 @@
+@startuml
+title NK-UC04 (UC-4): Tiếp nhận thực tế & Hoàn tất nhập kho (RECEIVED + ACID + StockAlertObserver)
+
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Thủ kho\n(WarehouseStaff)" as staff
+actor "Quản lý kho\n(WarehouseManager)" as mgr
+boundary "GoodsReceivingUI\n(Web Màn hình Tiếp nhận thực tế)" as ui
+boundary "AlertNotificationUI\n(Socket.IO Toast / Bell)" as notifyUI
+control "GoodsReceiptController\n(/api/v1/inventory/receipts/:id/complete)" as ctrl
+control "GoodsReceiptService" as svc
+control "EventEmitter\n(@nestjs/event-emitter)" as emitter
+control "StockAlertObserver" as observer
+control "AlertsGateway\n(Socket.IO)" as ws
+entity "goods_receipts" as grDB
+entity "goods_receipt_items" as griDB
+entity "product_batches" as batchDB
+entity "inventory_balances" as balDB
+entity "inventory_policies" as polDB
+entity "stock_alerts" as alertDB
+entity "audit_logs" as auditDB
+
+staff -> ui : Mở phiếu nhập APPROVED & kiểm đếm hàng thực tế\n(nhập/quét barcode camera, xác nhận qty_received, batch_no, expiry_date)
+activate ui
+staff -> ui : Nhấn "Xác nhận tiếp nhận hoàn tất (RECEIVED)"
+
+ui -> ui : Validate client (qty_received >= 0,\nđủ batch_no & expiry_date cho lô thực nhận)
+
+alt Dữ liệu tiếp nhận chưa hợp lệ
+    ui --> staff : Hiển thị cảnh báo lỗi nhập liệu (MS01)
+else Gửi xác nhận tiếp nhận thực tế
+    ui -> ctrl : POST /api/v1/inventory/receipts/:id/receive\n{items[{item_id, qty_received, batch_no, expiry_date, unit_multiplier}]}
+    activate ctrl
+    ctrl -> svc : confirmReceiptReceived(id, dto, currentUser)
+    activate svc
+
+    group BEGIN $transaction (SQL Server ACID)
+        svc -> grDB : SELECT * FROM goods_receipts WITH (UPDLOCK, ROWLOCK)\nWHERE id = :id
+        activate grDB
+        grDB --> svc : receipt (status, warehouse_id, created_by, approved_by)
+        deactivate grDB
+
+        alt Trạng thái phiếu != APPROVED (hoặc đã RECEIVED / bất biến)
+            svc -> svc : ROLLBACK $transaction
+            svc --> ctrl : Throw ConflictException\n(MS05: Phiếu đã hoàn tất hoặc chưa được duyệt 4 mắt)
+            ctrl --> ui : 409 Conflict
+            ui --> staff : Thông báo không thể cập nhật phiếu nhập
+        else Phiếu hợp lệ (status == APPROVED)
+            loop Từng dòng hàng thực nhận (qty_received_base = qty_received * unit_multiplier)
+                svc -> griDB : UPDATE goods_receipt_items\nSET qty_received = qty_received_base, batch_no, expiry_date
+                activate griDB
+                griDB --> svc : OK
+                deactivate griDB
+
+                svc -> batchDB : SELECT batch_id, qty_remaining\nFROM product_batches WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id, product_id, batch_no
+                activate batchDB
+                batchDB --> svc : Bản ghi lô hiện tại (hoặc null)
+                deactivate batchDB
+
+                alt Lô (warehouse_id, product_id, batch_no) đã tồn tại
+                    svc -> batchDB : UPDATE product_batches\nSET qty_remaining += qty_received_base, updated_at = NOW
+                    activate batchDB
+                    batchDB --> svc : Đã cộng tồn theo lô
+                    deactivate batchDB
+                else Lô mới
+                    svc -> batchDB : INSERT product_batches\n(warehouse_id, product_id, batch_no, expiry_date, qty_remaining = qty_received_base, unit_cost)
+                    activate batchDB
+                    batchDB --> svc : Đã tạo lô mới
+                    deactivate batchDB
+                end
+
+                svc -> balDB : SELECT id, quantity_on_hand, quantity_reserved\nFROM inventory_balances WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id, product_id
+                activate balDB
+                balDB --> svc : Bản ghi tồn kho tổng hợp (hoặc null)
+                deactivate balDB
+
+                alt Chưa có bản ghi inventory_balances
+                    svc -> balDB : INSERT inventory_balances\n(warehouse_id, product_id, quantity_on_hand = qty_received_base,\nquantity_reserved = 0, quantity_available = qty_received_base)
+                    activate balDB
+                    balDB --> svc : OK
+                    deactivate balDB
+                else Đã có bản ghi
+                    svc -> balDB : UPDATE inventory_balances\nSET quantity_on_hand += qty_received_base,\nquantity_available = (quantity_on_hand + qty_received_base) - quantity_reserved
+                    activate balDB
+                    balDB --> svc : Đã cộng tồn kho khả dụng
+                    deactivate balDB
+                end
+            end
+
+            svc -> grDB : UPDATE goods_receipts\nSET status = 'RECEIVED', received_by = currentUser.id, received_at = NOW,\nis_locked = 1 (append-only, cấm UPDATE/DELETE)
+            activate grDB
+            grDB --> svc : Đã khóa phiếu bất biến
+            deactivate grDB
+
+            svc -> auditDB : INSERT audit_logs (action = 'RECEIVE_RECEIPT_COMPLETED', target_id = id)
+            activate auditDB
+            auditDB --> svc : OK
+            deactivate auditDB
+
+            svc -> svc : COMMIT $transaction
+        end
+    end
+
+    loop Từng product_id bị thay đổi tồn kho
+        svc -> emitter : emit('stock.changed', {warehouseId, productId, triggeredBy: 'RECEIPT'})
+        activate emitter
+        emitter -> observer : handleStockChanged(payload)
+        activate observer
+        observer -> balDB : SELECT quantity_available
+        activate balDB
+        balDB --> observer : quantity_available
+        deactivate balDB
+        observer -> polDB : SELECT min_qty, max_qty, near_expiry_days
+        activate polDB
+        polDB --> observer : policy
+        deactivate polDB
+        observer -> batchDB : SELECT các lô còn tồn sắp hết hạn <= near_expiry_days
+        activate batchDB
+        batchDB --> observer : nearExpiryBatches[]
+        deactivate batchDB
+        observer -> alertDB : Upsert/Resolve stock_alerts\n(RESOLVED LOW_STOCK/OUT_OF_STOCK nếu đủ tồn;\ntạo OVER_STOCK hoặc NEAR_EXPIRY nếu vượt ngưỡng/cận date)
+        activate alertDB
+        alertDB --> observer : alertsUpdated[]
+        deactivate alertDB
+
+        opt Có cảnh báo OVER_STOCK hoặc NEAR_EXPIRY mới phát sinh
+            observer -> ws : emit('stock:alert', alertPayload)
+            activate ws
+            ws -> notifyUI : Đẩy cảnh báo thời gian thực Socket.IO
+            activate notifyUI
+            notifyUI --> mgr : Hiển thị cảnh báo OVER_STOCK / NEAR_EXPIRY
+            notifyUI --> staff : Hiển thị nhắc nhở lô cận date / vượt max
+            deactivate notifyUI
+            deactivate ws
+        end
+        deactivate observer
+        deactivate emitter
+    end
+
+    svc --> ctrl : GoodsReceiptDTO (status = 'RECEIVED', is_locked = true)
+    deactivate svc
+    ctrl --> ui : 200 OK
+    deactivate ctrl
+    ui --> staff : Xác nhận nhập kho hoàn tất, tồn kho đã cộng & phiếu đã khóa bất biến (MS02)
+end
+
+deactivate ui
+@enduml

@@ -1,0 +1,69 @@
+@startuml
+title POS-UC04: Nhập/Quét mã sản phẩm bằng Camera/Bàn phím, Tính giá Tier & Chặn hết hàng
+autonumber
+hide footbox
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam shadowing false
+
+actor "Nhân viên thu ngân" as cashier
+
+boundary "Màn hình Giỏ hàng POS\n(PosCartUI / Camera)" as cartUI
+
+control "PosProductController" as prodCtrl
+control "PosOrderService" as orderSvc
+control "IPricingStrategy\n(Tier3 -> Tier2 -> Tier1)" as pricing
+
+entity "Products DB\n(products)" as prodDB
+entity "InventoryBalances DB\n(inventory_balances)" as invDB
+entity "Orders & Items DB\n(orders, order_items)" as orderDB
+
+cashier -> cartUI : Nhập SKU/Barcode qua bàn phím hoặc quét qua camera PC/điện thoại (html5-qrcode)
+cartUI -> prodCtrl : GET /api/v1/pos/products/resolve?code={skuOrBarcode}&storeId={storeId}&customerId={cid}
+prodCtrl -> orderSvc : resolveProduct(code, storeId, customerId)
+orderSvc -> prodDB : Tìm sản phẩm đang ACTIVE theo product_code hoặc barcode
+prodDB --> orderSvc : Thông tin SP (list_price, member_price, bulk_price, min_bulk_quantity, vat_rate, is_weighted)
+
+alt Không tìm thấy SP hoặc SP đã ngừng hoạt động (INACTIVE)
+  orderSvc --> prodCtrl : Trả lỗi 404 Not Found (MS10: Sản phẩm không tồn tại hoặc ngừng bán)
+  prodCtrl --> cartUI : HTTP 404 + MS10
+  cartUI --> cashier : Hiển thị cảnh báo không thể thêm sản phẩm
+else Sản phẩm hợp lệ
+  opt Sản phẩm bán theo khối lượng (is_weighted = true)
+    orderSvc --> prodCtrl : Yêu cầu nhập khối lượng (kg)
+    prodCtrl --> cartUI : Hiển thị ô nhập khối lượng trên giao diện Web (không dùng cân vật lý)
+    cartUI --> cashier : Mời nhập số kg (ví dụ: 1.250 kg)
+    cashier -> cartUI : Nhập khối lượng quantity (kg) & nhấn Xác nhận
+  end
+
+  cartUI -> prodCtrl : PUT /api/v1/pos/orders/{orderId}/items {product_id, quantity, store_id}
+  prodCtrl -> orderSvc : addOrUpdateOrderItem(orderId, productId, qty, storeId)
+
+  group Kiểm tra tồn khả dụng (chống âm kho tuyệt đối)
+    orderSvc -> invDB : SELECT quantity_available FROM inventory_balances WITH (UPDLOCK, ROWLOCK)\nWHERE warehouse_id = storeWhId AND product_id = ?
+    invDB --> orderSvc : quantity_available
+  end
+
+  alt Hết hàng (quantity_available <= 0) hoặc không đủ tồn (quantity_available < qty)
+    orderSvc --> prodCtrl : Trả lỗi 400 Bad Request (MS12: Không đủ tồn kho khả dụng - chặn bán âm kho)
+    prodCtrl --> cartUI : HTTP 400 + {available: quantity_available, code: 'MS12'}
+    cartUI --> cashier : Chặn thêm vào giỏ, hiển thị tồn khả dụng hiện tại (tuyệt đối không cho âm kho)
+  else Đủ tồn khả dụng (quantity_available >= qty)
+    orderSvc -> pricing : calculateUnitPrice(product, qty, customerContext)
+    alt quantity >= min_bulk_quantity và có bulk_price
+      pricing --> orderSvc : {unitPrice: bulk_price, appliedTier: 'TIER_3_BULK'}
+    else Đã định danh hội viên và có member_price
+      pricing --> orderSvc : {unitPrice: member_price, appliedTier: 'TIER_2_MEMBER'}
+    else Mặc định khách vãng lai
+      pricing --> orderSvc : {unitPrice: list_price, appliedTier: 'TIER_1_RETAIL'}
+    end
+
+    orderSvc -> orderDB : Snapshot lưu cứng order_items (unit_price, applied_tier, vat_rate, quantity)\nvà tính lại subtotal_amount, total_amount cho đơn DRAFT
+    orderDB --> orderSvc : Chi tiết giỏ hàng đã cập nhật (line_total PERSISTED)
+    orderSvc --> prodCtrl : OrderDraftDTO {items, subtotal_amount, total_amount}
+    prodCtrl --> cartUI : HTTP 200 OK
+    cartUI --> cashier : Hiển thị dòng hàng, nhãn Tier giá áp dụng & tổng tiền tạm tính (tabular-nums)
+  end
+end
+
+@enduml
