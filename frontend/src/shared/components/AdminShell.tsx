@@ -157,8 +157,8 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
 
   return (
     <div className="flex min-h-screen bg-canvas text-ink">
-      <aside className="flex w-[244px] shrink-0 flex-col border-r border-border bg-surface">
-        <div className="flex h-14 items-center justify-between border-b border-border px-5">
+      <aside className="sticky top-0 flex h-screen w-[244px] shrink-0 flex-col border-r border-border bg-surface">
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
           <Link to="/admin" className="flex items-center gap-2">
             <span
               aria-hidden="true"
@@ -173,10 +173,10 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
           </span>
         </div>
 
-        <nav className="flex-1 space-y-6 py-4" aria-label="Điều hướng quản trị">
+        <nav className="flex-1 space-y-3 overflow-y-auto py-2.5" aria-label="Điều hướng quản trị">
           {visibleGroups.map((group) => (
             <div key={group.title}>
-              <p className="mb-1.5 px-5 text-[11px] font-medium text-ink-muted">{group.title}</p>
+              <p className="mb-1 px-4 text-[11px] font-medium text-ink-muted">{group.title}</p>
               <ul className="space-y-0.5">
                 {group.items.map((item) => {
                   const Icon = item.icon;
@@ -185,7 +185,7 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
                       <NavLink
                         to={item.to}
                         className={({ isActive }) =>
-                          `flex items-center justify-between border-l-2 py-2.5 pl-[18px] pr-4 text-[14px] transition-colors ${
+                          `flex items-center justify-between border-l-2 py-1.5 pl-[14px] pr-3.5 text-[13px] transition-colors ${
                             isActive
                               ? 'border-primary bg-canvas font-medium text-primary'
                               : 'border-transparent text-ink-secondary hover:bg-canvas hover:text-ink'
@@ -210,8 +210,8 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
           ))}
 
           {visibleWorkspaceLinks.length > 0 ? (
-            <div className="border-t border-border pt-4">
-              <p className="mb-1.5 px-5 text-[11px] font-medium text-ink-muted">Khu vực vận hành</p>
+            <div className="border-t border-border pt-2.5">
+              <p className="mb-1 px-4 text-[11px] font-medium text-ink-muted">Khu vực vận hành</p>
               <ul className="space-y-0.5">
                 {visibleWorkspaceLinks.map((item) => {
                   const Icon = item.icon;
@@ -219,7 +219,7 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
                     <li key={item.to}>
                       <Link
                         to={item.to}
-                        className="flex items-center gap-2.5 border-l-2 border-transparent py-2 pl-[18px] pr-4 text-[14px] text-ink-secondary transition-colors hover:bg-canvas hover:text-ink"
+                        className="flex items-center gap-2.5 border-l-2 border-transparent py-1.5 pl-[14px] pr-3.5 text-[13px] text-ink-secondary transition-colors hover:bg-canvas hover:text-ink"
                       >
                         <Icon className="h-4 w-4 shrink-0" />
                         <span>{item.label}</span>
@@ -232,7 +232,7 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
           ) : null}
         </nav>
 
-        <div className="border-t border-border p-4">
+        <div className="shrink-0 border-t border-border px-4 py-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="truncate text-[13px] font-medium text-ink">
@@ -255,7 +255,7 @@ export function AdminShell({ children, alertCount = 3 }: AdminShellProps) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-14 items-center justify-between border-b border-border bg-surface px-6">
+        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-surface px-6">
           <span className="text-[13px] text-ink-secondary">
             Hệ thống Quản lý Siêu thị · Chi nhánh Cầu Giấy
           </span>
