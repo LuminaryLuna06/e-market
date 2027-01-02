@@ -4,16 +4,23 @@ import {
   Injectable,
   NestInterceptor,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 
 function isDecimalLike(value: unknown): value is { toNumber: () => number; toString: () => string } {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  if (Prisma.Decimal.isDecimal(value)) {
+    return true;
+  }
   return (
-    typeof value === 'object' &&
-    value !== null &&
+    's' in value &&
+    'e' in value &&
+    'd' in value &&
     'toNumber' in value &&
-    typeof (value as { toNumber?: unknown }).toNumber === 'function' &&
-    value.constructor?.name === 'Decimal'
+    typeof (value as { toNumber?: unknown }).toNumber === 'function'
   );
 }
 

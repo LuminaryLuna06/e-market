@@ -18,6 +18,10 @@ interface BaseCrudLayoutProps<T> {
   onSearchChange: (value: string) => void;
   searchPlaceholder?: string;
   filters?: ReactNode;
+  selectable?: boolean;
+  selectedKeys?: string[];
+  onSelectedKeysChange?: (keys: string[]) => void;
+  bulkActions?: ReactNode;
   columns: CrudColumn<T>[];
   rows: T[];
   rowKey: (row: T) => string;
@@ -44,6 +48,10 @@ export function BaseCrudLayout<T>({
   onSearchChange,
   searchPlaceholder = 'Tìm kiếm...',
   filters,
+  selectable = false,
+  selectedKeys = [],
+  onSelectedKeysChange,
+  bulkActions,
   columns,
   rows,
   rowKey,
@@ -58,6 +66,35 @@ export function BaseCrudLayout<T>({
   const safePage = Math.min(Math.max(1, page), totalPages);
   const startItem = totalItems === 0 ? 0 : (safePage - 1) * pageSize + 1;
   const endItem = Math.min(safePage * pageSize, totalItems);
+
+  const rowKeysOnPage = rows.map((row) => rowKey(row));
+  const allOnPageSelected =
+    selectable &&
+    rowKeysOnPage.length > 0 &&
+    rowKeysOnPage.every((key) => selectedKeys.includes(key));
+
+  const toggleSelectAllOnPage = () => {
+    if (!onSelectedKeysChange) return;
+    if (allOnPageSelected) {
+      onSelectedKeysChange(
+        selectedKeys.filter((key) => !rowKeysOnPage.includes(key)),
+      );
+    } else {
+      const merged = new Set([...selectedKeys, ...rowKeysOnPage]);
+      onSelectedKeysChange(Array.from(merged));
+    }
+  };
+
+  const toggleRowSelection = (key: string) => {
+    if (!onSelectedKeysChange) return;
+    if (selectedKeys.includes(key)) {
+      onSelectedKeysChange(selectedKeys.filter((k) => k !== key));
+    } else {
+      onSelectedKeysChange([...selectedKeys, key]);
+    }
+  };
+
+  const totalColSpan = columns.length + (selectable ? 1 : 0);
 
   return (
     <div className="space-y-4">
@@ -91,10 +128,40 @@ export function BaseCrudLayout<T>({
           {filters ? <div className="flex flex-wrap items-center gap-2">{filters}</div> : null}
         </div>
 
+        {selectable && selectedKeys.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-primary-soft/60 px-4 py-2 text-[13px]">
+            <span className="font-medium text-ink">
+              Đã chọn <strong className="tabular-price">{selectedKeys.length}</strong>{' '}
+              mục
+            </span>
+            <div className="flex items-center gap-2">
+              {bulkActions}
+              <button
+                type="button"
+                onClick={() => onSelectedKeysChange?.([])}
+                className="inline-flex h-8 items-center rounded-control border border-border-strong bg-surface px-2.5 text-[12px] font-medium text-ink-secondary hover:bg-canvas"
+              >
+                Bỏ chọn
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-[14px]">
             <thead>
               <tr className="border-b border-border bg-canvas text-[12px] font-medium text-ink-secondary">
+                {selectable ? (
+                  <th scope="col" className="w-10 px-4 py-2.5 text-center">
+                    <input
+                      type="checkbox"
+                      aria-label="Chọn tất cả trang này"
+                      checked={allOnPageSelected}
+                      onChange={toggleSelectAllOnPage}
+                      className="h-4 w-4 cursor-pointer rounded border-border-strong text-primary focus:ring-primary"
+                    />
+                  </th>
+                ) : null}
                 {columns.map((column) => (
                   <th
                     key={column.key}
@@ -110,7 +177,7 @@ export function BaseCrudLayout<T>({
               {isLoading ? (
                 <tr>
                   <td
-                    colSpan={columns.length}
+                    colSpan={totalColSpan}
                     className="px-4 py-10 text-center text-[13px] text-ink-muted"
                   >
                     Đang tải dữ liệu...
@@ -119,28 +186,45 @@ export function BaseCrudLayout<T>({
               ) : rows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={columns.length}
+                    colSpan={totalColSpan}
                     className="px-4 py-12 text-center text-[14px] text-ink-secondary"
                   >
                     {emptyMessage}
                   </td>
                 </tr>
               ) : (
-                rows.map((row) => (
-                  <tr
-                    key={rowKey(row)}
-                    className="transition-colors hover:bg-canvas"
-                  >
-                    {columns.map((column) => (
-                      <td
-                        key={column.key}
-                        className={`px-4 py-3 text-ink ${ALIGN_CLASS[column.align ?? 'left']} ${column.className ?? ''}`}
-                      >
-                        {column.render(row)}
-                      </td>
-                    ))}
-                  </tr>
-                ))
+                rows.map((row) => {
+                  const key = rowKey(row);
+                  const isSelected = selectable && selectedKeys.includes(key);
+                  return (
+                    <tr
+                      key={key}
+                      className={`transition-colors hover:bg-canvas ${
+                        isSelected ? 'bg-primary-soft/40' : ''
+                      }`}
+                    >
+                      {selectable ? (
+                        <td className="w-10 px-4 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`Chọn dòng ${key}`}
+                            checked={isSelected}
+                            onChange={() => toggleRowSelection(key)}
+                            className="h-4 w-4 cursor-pointer rounded border-border-strong text-primary focus:ring-primary"
+                          />
+                        </td>
+                      ) : null}
+                      {columns.map((column) => (
+                        <td
+                          key={column.key}
+                          className={`px-4 py-3 text-ink ${ALIGN_CLASS[column.align ?? 'left']} ${column.className ?? ''}`}
+                        >
+                          {column.render(row)}
+                        </td>
+                      ))}
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
