@@ -22,6 +22,7 @@ import {
   formatVnd,
   parseFormattedNumber,
 } from '@/shared/lib/formatters';
+import { useAuthStore } from '@/shared/stores/authStore';
 import {
   catalogApi,
   type AuditLogItem,
@@ -43,6 +44,8 @@ const TAB_ITEMS: { id: CatalogTab; label: string }[] = [
 
 export function CatalogPage() {
   const queryClient = useQueryClient();
+  const userRole = useAuthStore((state) => state.user?.role);
+  const canWrite = userRole === 'SystemAdmin' || userRole === 'SuperAdmin';
 
   const [activeTab, setActiveTab] = useState<CatalogTab>('products');
   const [search, setSearch] = useState('');
@@ -539,10 +542,14 @@ export function CatalogPage() {
     {
       key: 'actor',
       header: 'Người thực hiện',
-      render: (row) =>
-        row.actor
-          ? `${row.actor.fullName} (${row.actor.username})`
-          : 'Hệ thống',
+      render: (row) => {
+        if (!row.actor) return 'Hệ thống';
+        const { fullName, username } = row.actor;
+        if (fullName.toLowerCase().includes(`(${username.toLowerCase()})`)) {
+          return fullName;
+        }
+        return `${fullName} (${username})`;
+      },
     },
     {
       key: 'action',
@@ -605,7 +612,7 @@ export function CatalogPage() {
   );
 
   const actionsNode =
-    activeTab !== 'audit-logs' ? (
+    canWrite && activeTab !== 'audit-logs' ? (
       <>
         <button
           type="button"
@@ -816,11 +823,15 @@ export function CatalogPage() {
           }}
           searchPlaceholder="Tìm SKU, Barcode, tên sản phẩm, ngành hàng..."
           filters={filterControls}
-          selectable
+          selectable={canWrite}
           selectedKeys={selectedIds}
           onSelectedKeysChange={setSelectedIds}
           bulkActions={bulkActionsNode}
-          columns={productColumns}
+          columns={
+            canWrite
+              ? productColumns
+              : productColumns.filter((col) => col.key !== 'actions')
+          }
           rows={productsQuery.data?.items ?? []}
           rowKey={(row) => row.productId}
           page={page}
@@ -841,11 +852,15 @@ export function CatalogPage() {
           }}
           searchPlaceholder="Tìm mã hoặc tên ngành hàng..."
           filters={filterControls}
-          selectable
+          selectable={canWrite}
           selectedKeys={selectedIds}
           onSelectedKeysChange={setSelectedIds}
           bulkActions={bulkActionsNode}
-          columns={categoryColumns}
+          columns={
+            canWrite
+              ? categoryColumns
+              : categoryColumns.filter((col) => col.key !== 'actions')
+          }
           rows={categoriesQuery.data?.items ?? []}
           rowKey={(row) => row.categoryId}
           page={page}
@@ -866,11 +881,15 @@ export function CatalogPage() {
           }}
           searchPlaceholder="Tìm mã, tên hoặc số điện thoại NCC..."
           filters={filterControls}
-          selectable
+          selectable={canWrite}
           selectedKeys={selectedIds}
           onSelectedKeysChange={setSelectedIds}
           bulkActions={bulkActionsNode}
-          columns={supplierColumns}
+          columns={
+            canWrite
+              ? supplierColumns
+              : supplierColumns.filter((col) => col.key !== 'actions')
+          }
           rows={suppliersQuery.data?.items ?? []}
           rowKey={(row) => row.supplierId}
           page={page}

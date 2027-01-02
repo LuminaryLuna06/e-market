@@ -40,8 +40,13 @@ import { CreateCategoryDto, UpdateCategoryDto } from './dto/category.dto';
 import { CreateProductDto, UpdateProductDto } from './dto/product.dto';
 import { CreateSupplierDto, UpdateSupplierDto } from './dto/supplier.dto';
 
-const CATALOG_ROLES = [
+const CATALOG_READ_ROLES = [
   UserRole.STORE_MANAGER,
+  UserRole.SYSTEM_ADMIN,
+  UserRole.SUPER_ADMIN,
+];
+
+const CATALOG_WRITE_ROLES = [
   UserRole.SYSTEM_ADMIN,
   UserRole.SUPER_ADMIN,
 ];
@@ -60,7 +65,7 @@ export class CatalogController {
   // (Placed before parameterized routes like products/:id)
   // ===========================================================================
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Get('import-errors/:reportId')
   @ApiOperation({ summary: 'Tải file Excel báo cáo dòng lỗi sau khi Import' })
   downloadErrorReport(
@@ -76,7 +81,7 @@ export class CatalogController {
     res.send(buffer);
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Get(':type/import-template')
   @ApiOperation({ summary: 'Tải file mẫu Excel (.xlsx) chuẩn để Import' })
   async downloadTemplate(
@@ -92,7 +97,7 @@ export class CatalogController {
     res.send(buffer);
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Post(':type/bulk-delete')
   @ApiOperation({ summary: 'Xóa hàng loạt danh mục theo danh sách ID' })
   async bulkDelete(
@@ -104,7 +109,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Post(':type/import')
   @UseInterceptors(FileInterceptor('file'))
   @ApiConsumes('multipart/form-data')
@@ -133,7 +138,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_READ_ROLES)
   @Get('audit-logs')
   @ApiOperation({ summary: 'Tra cứu nhật ký thao tác danh mục (chỉ đọc)' })
   async listAuditLogs(@Query() query: AuditLogQueryDto) {
@@ -145,7 +150,7 @@ export class CatalogController {
   // CATEGORIES
   // ===========================================================================
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_READ_ROLES)
   @Get('categories')
   @ApiOperation({ summary: 'Danh sách ngành hàng (phân trang 20 dòng/trang)' })
   async listCategories(@Query() query: CatalogListQueryDto) {
@@ -153,7 +158,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Post('categories')
   @ApiOperation({ summary: 'Tạo ngành hàng mới' })
   async createCategory(
@@ -164,7 +169,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Put('categories/:id')
   @ApiOperation({ summary: 'Cập nhật ngành hàng (Optimistic Lock version)' })
   async updateCategory(
@@ -176,7 +181,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Delete('categories/:id')
   @ApiOperation({ summary: 'Xóa ngành hàng (chặn nếu còn sản phẩm tham chiếu)' })
   async deleteCategory(
@@ -191,7 +196,7 @@ export class CatalogController {
   // PRODUCTS
   // ===========================================================================
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_READ_ROLES)
   @Get('products')
   @ApiOperation({ summary: 'Danh sách sản phẩm (phân trang 20 dòng/trang)' })
   async listProducts(@Query() query: CatalogListQueryDto) {
@@ -199,7 +204,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_READ_ROLES)
   @Get('products/:id')
   @ApiOperation({ summary: 'Chi tiết sản phẩm' })
   async getProduct(@Param('id') id: string) {
@@ -207,7 +212,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Post('products')
   @ApiOperation({ summary: 'Tạo sản phẩm mới' })
   async createProduct(
@@ -218,7 +223,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Put('products/:id')
   @ApiOperation({ summary: 'Cập nhật sản phẩm (Optimistic Lock version)' })
   async updateProduct(
@@ -230,7 +235,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Patch('products/:id/deactivate')
   @ApiOperation({ summary: 'Ngừng hoạt động sản phẩm (khi đã phát sinh giao dịch)' })
   async deactivateProduct(
@@ -241,7 +246,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Delete('products/:id')
   @ApiOperation({ summary: 'Xóa sản phẩm (chặn MS10 nếu còn tồn/giao dịch)' })
   async deleteProduct(
@@ -256,7 +261,7 @@ export class CatalogController {
   // SUPPLIERS
   // ===========================================================================
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_READ_ROLES)
   @Get('suppliers')
   @ApiOperation({ summary: 'Danh sách nhà cung cấp' })
   async listSuppliers(@Query() query: CatalogListQueryDto) {
@@ -264,7 +269,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Post('suppliers')
   @ApiOperation({ summary: 'Tạo nhà cung cấp mới' })
   async createSupplier(
@@ -275,7 +280,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Put('suppliers/:id')
   @ApiOperation({ summary: 'Cập nhật nhà cung cấp' })
   async updateSupplier(
@@ -287,7 +292,7 @@ export class CatalogController {
     return { success: true, code: 'MS01', message: MESSAGE_CODES.MS01, data };
   }
 
-  @Roles(...CATALOG_ROLES)
+  @Roles(...CATALOG_WRITE_ROLES)
   @Delete('suppliers/:id')
   @ApiOperation({ summary: 'Xóa nhà cung cấp (chặn nếu đã tham chiếu ở kho/phiếu nhập)' })
   async deleteSupplier(
