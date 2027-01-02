@@ -10,6 +10,22 @@ export function formatVnd(amount: number | string | null | undefined): string {
   return `${vndFormatter.format(Math.round(numeric))}đ`;
 }
 
+export function formatThousands(
+  raw: string | number | null | undefined,
+): string {
+  if (raw === null || raw === undefined) return '';
+  const digits = String(raw).replace(/\D/g, '');
+  if (!digits) return '';
+  return vndFormatter.format(Number(digits));
+}
+
+export function parseFormattedNumber(raw: string): number | undefined {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return undefined;
+  const num = Number(digits);
+  return Number.isFinite(num) ? num : undefined;
+}
+
 function padTwo(value: number): string {
   return String(value).padStart(2, '0');
 }
